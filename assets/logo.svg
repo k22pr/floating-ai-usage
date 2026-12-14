@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>floating-ai-usage</title>
+  <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="178" y1="28" x2="28" y2="178">
+    <stop offset="0.15" stop-color="#FF8FB1"/><stop offset="0.85" stop-color="#7B4DFF"/></linearGradient></defs><g fill="url(#g)">
+    <path d="M128 28A100 100 0 1 1 28 128H56A72 72 0 1 0 128 56Z"/>
+    <circle cx="128" cy="42.0" r="14"/><circle cx="42.0" cy="128" r="14"/>
+  </g>
+  <circle cx="128" cy="128" r="24" fill="#7B4DFF"/>
+</svg>

@@ -33,7 +33,8 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
-const TRAY_PNG: &[u8] = include_bytes!("../assets/tray.png");
+const TRAY_WHITE: &[u8] = include_bytes!("../assets/tray-white.png");
+const TRAY_BLACK: &[u8] = include_bytes!("../assets/tray-black.png");
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_APP_DATA: u32 = WM_APP + 2;
 const WM_APP_SHOW: u32 = WM_APP + 3;
@@ -132,14 +133,18 @@ fn create_window(ex_style: WINDOW_EX_STYLE) -> Result<HWND> {
 }
 
 fn tray(hwnd: HWND, msg: NOTIFY_ICON_MESSAGE, tip: &str) {
-    thread_local! { static ICON: HICON = unsafe { CreateIconFromResourceEx(TRAY_PNG, true, 0x0003_0000, 32, 32, LR_DEFAULTCOLOR).unwrap_or_default() }; }
+    fn icon(png: &[u8]) -> HICON {
+        unsafe { CreateIconFromResourceEx(png, true, 0x0003_0000, 32, 32, LR_DEFAULTCOLOR).unwrap_or_default() }
+    }
+    thread_local! { static ICONS: (HICON, HICON) = (icon(TRAY_WHITE), icon(TRAY_BLACK)); }
+    let (white, black) = ICONS.with(|i| *i);
     let mut nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY,
-        hIcon: ICON.with(|i| *i),
+        hIcon: if light_taskbar() { black } else { white },
         ..Default::default()
     };
     for (d, s) in nid.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
@@ -695,6 +700,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // Installers broadcast "Environment" after changing PATH; rescan so new CLIs show up.
             WM_SETTINGCHANGE if is_main(hwnd) && lp.0 != 0 && PCWSTR(lp.0 as _).to_string().is_ok_and(|s| s == "Environment") => {
                 if let Some(s) = SHARED.get() { s.rescan() }
+                LRESULT(0)
+            }
+            // Light/dark theme switch: swap the tray icon colour and the bar's backing.
+            WM_SETTINGCHANGE if is_main(hwnd) && lp.0 != 0 && PCWSTR(lp.0 as _).to_string().is_ok_and(|s| s == "ImmersiveColorSet") => {
+                with_app(|a| a.relayout());
                 LRESULT(0)
             }
             m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) && is_main(hwnd) => {
