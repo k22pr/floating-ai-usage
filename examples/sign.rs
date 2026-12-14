@@ -1,6 +1,7 @@
 //! Release signing, run on the maintainer's PC only. The private key never goes to GitHub.
 //!   cargo run --example sign -- keygen        new key (DPAPI-protected file), prints the public key for src/update.rs
 //!   cargo run --example sign -- sign v0.5.0   downloads that release's exe, checks its .sha256, uploads the .sig
+//! The key file is %USERPROFILE%\.floating-ai-usage\release-signing.key, or wherever FLOATING_AI_USAGE_KEY points.
 use std::path::PathBuf;
 use std::process::Command;
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -10,7 +11,9 @@ const REPO: &str = "k22pr/floating-ai-usage";
 const EXE: &str = "floating-ai-usage.exe";
 
 fn key_path() -> PathBuf {
-    PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE")).join(".floating-ai-usage").join("release-signing.key")
+    std::env::var_os("FLOATING_AI_USAGE_KEY").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE")).join(".floating-ai-usage").join("release-signing.key")
+    })
 }
 
 /// DPAPI: only this Windows user on this PC can read the key file back.
