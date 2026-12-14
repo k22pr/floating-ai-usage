@@ -178,7 +178,9 @@ pub fn start(shared: Arc<Shared>, settings: Settings, notify: impl Fn() + Send +
         let mut ua = ua_of(&paths[0]);
         let mut last: [Option<Instant>; 3] = [None; 3];
         let mut hold: [Option<Instant>; 3] = [None; 3];
-        let mut retry = [false; 3]; // a fetch right after resume often beats the network; try once more next tick
+        let mut retry = [false; 3];
+        // plan name ("Ultra") from the profile: once a day, an hour after a failure
+        let (mut plan, mut plan_next): (Option<String>, Option<Instant>) = (None, None); // a fetch right after resume often beats the network; try once more next tick
         let mut shown = shared.show.lock().map(|g| *g).unwrap_or([true; 5]);
         let mut last_rescan: Option<Instant> = None;
         let mut reason = 0u8;
@@ -227,11 +229,22 @@ pub fn start(shared: Arc<Shared>, settings: Settings, notify: impl Fn() + Send +
                     continue;
                 }
                 last[i] = Some(Instant::now());
-                let (new, limited) = match i {
-                    0 => claude::fetch(&ua),
+                let want_plan = plan_next.is_none_or(|t| now >= t);
+                let (mut new, limited) = match i {
+                    0 => {
+                        let (u, l, p) = claude::fetch(&ua, want_plan);
+                        if want_plan && u.status == Status::Ok {
+                            plan_next = Some(Instant::now() + if p.is_some() { Duration::from_secs(24 * 3600) } else { Duration::from_secs(3600) });
+                            plan = p.or(plan);
+                        }
+                        (u, l)
+                    }
                     1 => (codex::fetch(paths[1].as_deref(), &cwd), None),
                     _ => (agy::fetch(paths[2].as_deref(), &cwd), None),
                 };
+                if i == 0 && plan.is_some() {
+                    new.plan = plan.clone(); // display name beats the credentials file's "max"
+                }
                 hold[i] = limited.map(|ra| Instant::now() + backoff(ra));
                 retry[i] = reason & RESUME != 0 && new.status == Status::Error && limited.is_none();
                 set(&shared, i, merge(&old, new));

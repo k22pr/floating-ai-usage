@@ -80,27 +80,48 @@ fn read_file(p: &std::path::Path) -> Result<Vec<u8>, Status> {
     std::fs::read(p).map_err(|_| Status::Error)
 }
 
-/// One usage fetch. Second value: Some(Retry-After seconds, if any) on 429 — the caller backs off. Token never leaves this function.
-pub fn fetch(ua: &str) -> (ProviderUsage, Option<Option<u64>>) {
+/// `/api/oauth/profile` → `organization.plan_display_name` ("Ultra"); the rest (email, names) is never kept.
+pub fn parse_plan(body: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Profile { organization: Option<Org> }
+    #[derive(serde::Deserialize)]
+    struct Org { plan_display_name: Option<String> }
+    let p: Profile = serde_json::from_str(body).ok()?;
+    p.organization?.plan_display_name.map(|s| crate::model::clean(&s)).filter(|s| !s.is_empty())
+}
+
+/// One usage fetch, plus the profile's plan name when `want_plan`. Returns (usage, `Some(Retry-After)` on 429 —
+/// the caller backs off, profile plan). Token never leaves this function.
+pub fn fetch(ua: &str, want_plan: bool) -> (ProviderUsage, Option<Option<u64>>, Option<String>) {
     let mut u = ProviderUsage::new("claude", Status::Ok);
     let mut raw = match creds_path().ok_or(Status::NotLoggedIn).and_then(|p| read_file(&p)) {
         Ok(b) => b,
-        Err(s) => { u.status = s; return (u, None); }
+        Err(s) => { u.status = s; return (u, None, None); }
     };
     let creds = std::str::from_utf8(&raw).map_err(|_| Status::Unexpected).and_then(|s| read_creds(s, now_ms()));
     wipe(&mut raw);
     let (mut token, plan) = match creds {
         Ok(c) => c,
-        Err(s) => { u.status = s; return (u, None); }
+        Err(s) => { u.status = s; return (u, None, None); }
     };
     u.plan = plan;
-    // sized up front so no partially-filled copy of the token is freed unwiped
-    let mut headers = String::with_capacity(token.len() + ua.len() + 96);
-    for s in ["Authorization: Bearer ", &token, "\r\nanthropic-beta: oauth-2025-04-20\r\nUser-Agent: ", ua, "\r\n"] {
-        headers.push_str(s);
-    }
+    // sized up front so no partially-filled copy of the token is freed unwiped; http::get wipes each copy
+    let headers = || {
+        let mut h = String::with_capacity(token.len() + ua.len() + 96);
+        for s in ["Authorization: Bearer ", &token, "\r\nanthropic-beta: oauth-2025-04-20\r\nUser-Agent: ", ua, "\r\n"] {
+            h.push_str(s);
+        }
+        h
+    };
+    let res = http::get("api.anthropic.com", "/api/oauth/usage", &mut headers());
+    let profile = match &res {
+        Ok((200..=299, ..)) if want_plan => match http::get("api.anthropic.com", "/api/oauth/profile", &mut headers()) {
+            Ok((200..=299, body, _)) => std::str::from_utf8(&body).ok().and_then(parse_plan),
+            _ => None,
+        },
+        _ => None,
+    };
     wipe(unsafe { token.as_bytes_mut() });
-    let res = http::get("api.anthropic.com", "/api/oauth/usage", &mut headers);
     let mut limited = None;
     u.status = match res {
         Ok((200..=299, body, _)) => match std::str::from_utf8(&body).map_err(|_| Status::Unexpected).and_then(|b| parse(b, now_ms())) {
@@ -111,7 +132,7 @@ pub fn fetch(ua: &str) -> (ProviderUsage, Option<Option<u64>>) {
         Ok((429, _, ra)) => { limited = Some(ra); Status::Error }
         _ => Status::Error, // 3xx (no redirects), 407, 5xx, network
     };
-    (u, limited)
+    (u, limited, profile)
 }
 
 #[cfg(test)]
@@ -148,5 +169,13 @@ mod tests {
         std::fs::write(&big, vec![b' '; 1024 * 1024 + 1]).unwrap();
         assert_eq!(read_file(&big).err(), Some(Status::Unexpected));
         assert_eq!(read_file(&d).err(), Some(Status::Error)); // unreadable (a folder, or locked mid-write)
+    }
+    #[test] fn plan_from_profile() {
+        let body = r#"{"account":{"email":"a@b.c","has_claude_max":true},
+            "organization":{"organization_type":"claude_max","plan_display_name":"Ultra","name":"x"}}"#;
+        assert_eq!(parse_plan(body), Some("Ultra".to_string()));
+        assert_eq!(parse_plan(r#"{"organization":{"plan_display_name":"Max\u202e"}}"#), Some("Max".to_string())); // cleaned
+        assert_eq!(parse_plan(r#"{"organization":{"plan_display_name":""}}"#), None);
+        assert_eq!(parse_plan("{}"), None);
     }
 }

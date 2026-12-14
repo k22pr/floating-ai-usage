@@ -83,7 +83,7 @@ cargo test
 
 | 에이전트 | 방법 | 기본 주기 |
 |---|---|---|
-| Claude | `~/.claude/.credentials.json`의 로그인 토큰으로 `GET https://api.anthropic.com/api/oauth/usage` | 15분 |
+| Claude | `~/.claude/.credentials.json`의 로그인 토큰으로 `GET https://api.anthropic.com/api/oauth/usage`. 플랜 이름(예: Ultra)은 `/api/oauth/profile`에서 하루 한 번 가져오고, 이메일·이름 등 나머지 응답은 버립니다 | 15분 |
 | Codex | `codex -s read-only -a never app-server`를 띄워 JSON-RPC `account/rateLimits/read` 한 번 호출 후 종료 | 5분 |
 | Antigravity | `agy usage --json` | 15분 |
 | PC | `GetSystemTimes`, `GlobalMemoryStatusEx` | 2초 (위젯이 보일 때만) |
