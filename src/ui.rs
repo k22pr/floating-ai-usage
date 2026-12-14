@@ -348,6 +348,13 @@ impl Gfx {
                 *x += pad + 1.0;
             }
         };
+        let gap = if self.compact { 4.0 } else { 8.0 };
+        // % in a fixed "100%" box: trailing-aligned when floating; leading in the taskbar so it hugs its label
+        let pct = |s: &str| -> Result<IDWriteTextLayout> {
+            let (l, _) = self.text(s, Font::Body, Some(self.pct_w), H)?;
+            if self.compact { unsafe { l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?; } }
+            Ok(l)
+        };
         let put = |b: &mut Built, x: &mut f32, s: &str, f: Font, c: D2D1_COLOR_F| -> Result<()> {
             let (l, w) = self.text(s, f, None, H)?;
             b.prims.push(Prim::Text(*x, 0.0, l, c));
@@ -373,8 +380,8 @@ impl Gfx {
                     let t = anim.get(&format!("{}/l/c", p.id), tone_f(fmt::tone(w.remaining)), 160.0);
                     let (v, pace) = fmt::shown(w, self.used, now);
                     self.bar(b, anim, &format!("{}/l", p.id), x, H / 2.0, 36.0, v, t, pace, w.resets_at.is_none(), false);
-                    x += 44.0;
-                    let (l, _) = self.text(&format!("{}%", v.round()), Font::Body, Some(self.pct_w), H)?;
+                    x += 36.0 + gap;
+                    let l = pct(&format!("{}%", v.round()))?;
                     b.prims.push(Prim::Text(x, 0.0, l, tone_color(TEXT1, t)));
                     x += self.pct_w;
                     if !self.compact {
@@ -392,11 +399,10 @@ impl Gfx {
             for (name, v) in [("CPU", pc.cpu.map(|c| c.unwrap_or(f32::NAN))), ("MEM", mem)] {
                 let Some(v) = v else { continue };
                 put(b, &mut x, name, Font::Small, TEXT3)?;
-                x += 8.0;
+                x += gap;
                 let t = anim.get(&format!("{name}/c"), tone_f(fmt::used_tone(v)), 160.0);
                 let s = if v.is_nan() { "–".to_string() } else { format!("{}%", v.round()) };
-                let (l, _) = self.text(&s, Font::Body, Some(self.pct_w), H)?;
-                b.prims.push(Prim::Text(x, 0.0, l, tone_color(TEXT1, t)));
+                b.prims.push(Prim::Text(x, 0.0, pct(&s)?, tone_color(TEXT1, t)));
                 x += self.pct_w + 8.0;
             }
             x -= 8.0;
