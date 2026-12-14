@@ -1,0 +1,138 @@
+//! Pure display helpers (spec 5.3).
+use crate::model::{ProviderUsage, Status, UsageWindow};
+
+/// Time until reset: "3d 4h" | "2h 13m" | "45m" | "시작 전" | "갱신 중".
+pub fn fmt_reset(resets_at: Option<i64>, now: i64) -> String {
+    let Some(r) = resets_at else { return "시작 전".into() };
+    let left = r.saturating_sub(now);
+    if left <= 0 {
+        return "갱신 중".into();
+    }
+    let m = left / 60_000;
+    match (m / 1440, m % 1440 / 60, m % 60) {
+        (d, h, _) if d > 0 => format!("{d}d {h}h"),
+        (_, h, m) if h > 0 => format!("{h}h {m}m"),
+        (_, _, m) => format!("{m}m"),
+    }
+}
+
+/// Pace tick position: share of the window still ahead. None for not-started or past windows.
+pub fn pace(w: &UsageWindow, now: i64) -> Option<f32> {
+    let left = w.resets_at?.saturating_sub(now);
+    (left > 0 && w.minutes > 0).then(|| (left as f64 / (f64::from(w.minutes) * 60_000.0)).min(1.0) as f32)
+}
+
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub enum Tone { Normal, Warn, Crit }
+
+/// Remaining-% colour: ≤20 warn, ≤5 critical (on the rounded value shown).
+pub fn tone(remaining: f32) -> Tone {
+    match remaining.round() {
+        r if r <= 5.0 => Tone::Crit,
+        r if r <= 20.0 => Tone::Warn,
+        _ => Tone::Normal,
+    }
+}
+
+/// PC usage colour: ≥80 warn, ≥95 critical.
+pub fn used_tone(used: f32) -> Tone {
+    match used.round() {
+        u if u >= 95.0 => Tone::Crit,
+        u if u >= 80.0 => Tone::Warn,
+        _ => Tone::Normal,
+    }
+}
+
+pub fn label(w: &UsageWindow) -> String {
+    match (&w.group, w.minutes) {
+        (None, 300) => "5시간".into(),
+        (None, 10080) => "주간".into(),
+        (None, m) => format!("{}h", m / 60),
+        (Some(g), 300) => format!("{g} 5h"),
+        (Some(g), 10080) => format!("{g} 주간"),
+        (Some(g), m) => format!("{g} {}h", m / 60),
+    }
+}
+
+/// The window the one-line view shows: lowest remaining among started windows.
+pub fn tightest(p: &ProviderUsage) -> Option<&UsageWindow> {
+    p.windows.iter().filter(|w| w.resets_at.is_some()).min_by(|a, b| a.remaining.total_cmp(&b.remaining))
+}
+
+pub fn err_text(s: Status, short: bool) -> Option<&'static str> {
+    Some(match (s, short) {
+        (Status::TokenExpired, false) => "토큰이 만료됐어요. claude를 한 번 실행해 주세요.",
+        (Status::TokenExpired, true) => "토큰 만료",
+        (Status::NotLoggedIn, _) => "로그인 필요",
+        (Status::Unexpected | Status::Error, false) => "사용량을 읽지 못했어요",
+        (Status::Unexpected | Status::Error, true) => "읽기 실패",
+        (Status::Ok | Status::NotInstalled, _) => return None,
+    })
+}
+
+pub fn ago(fetched_at: i64, now: i64) -> String {
+    let m = now.saturating_sub(fetched_at).max(0) / 60_000;
+    match m {
+        0 => "방금".into(),
+        1..=59 => format!("{m}분 전"),
+        _ => format!("{}시간 전", m / 60),
+    }
+}
+
+pub fn name(id: &str, short: bool) -> &'static str {
+    match (id, short) {
+        ("claude", _) => "Claude",
+        ("codex", _) => "Codex",
+        (_, true) => "AGY",
+        _ => "Antigravity",
+    }
+}
+
+/// cubic-bezier(0.22, 1, 0.36, 1): solve x(s) = t by bisection, return y(s).
+pub fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t == 0.0 || t == 1.0 {
+        return t;
+    }
+    let bez = |s: f32, p1: f32, p2: f32| 3.0 * (1.0 - s) * (1.0 - s) * s * p1 + 3.0 * (1.0 - s) * s * s * p2 + s * s * s;
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if bez(mid, 0.22, 0.36) < t { lo = mid } else { hi = mid }
+    }
+    bez((lo + hi) / 2.0, 1.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ProviderUsage, Status, UsageWindow};
+    const H: i64 = 3_600_000; const M: i64 = 60_000; const NOW: i64 = 1_797_206_400_000; // 2026-12-14T00:00Z
+    fn win(minutes: u32, remaining: f32, resets_at: Option<i64>) -> UsageWindow { UsageWindow { group: None, minutes, remaining, resets_at } }
+    #[test] fn fmt_reset_forms() {
+        assert_eq!(fmt_reset(Some(NOW + 76 * H), NOW), "3d 4h");
+        assert_eq!(fmt_reset(Some(NOW + 2 * H + 13 * M), NOW), "2h 13m");
+        assert_eq!(fmt_reset(Some(NOW + 45 * M), NOW), "45m");
+        assert_eq!(fmt_reset(None, NOW), "시작 전");
+    }
+    #[test] fn fmt_reset_past() { assert_eq!(fmt_reset(Some(NOW - 1), NOW), "갱신 중"); }
+    #[test] fn extremes_do_not_panic() { let _ = fmt_reset(Some(i64::MAX), i64::MIN); let _ = ago(i64::MIN, i64::MAX); assert_eq!(pace(&win(300, 1.0, Some(i64::MAX)), i64::MIN), Some(1.0)); }
+    #[test] fn pace_half() { assert_eq!(pace(&win(300, 50.0, Some(NOW + 150 * M)), NOW), Some(0.5)); assert_eq!(pace(&win(300, 50.0, None), NOW), None); }
+    #[test] fn tone_edges() { assert_eq!(tone(21.0), Tone::Normal); assert_eq!(tone(20.0), Tone::Warn); assert_eq!(tone(5.4), Tone::Crit); }
+    #[test] fn labels() {
+        assert_eq!(label(&win(300, 1.0, None)), "5시간");
+        assert_eq!(label(&win(10080, 1.0, None)), "주간");
+        assert_eq!(label(&UsageWindow { group: Some("Gemini".into()), ..win(10080, 1.0, None) }), "Gemini 주간");
+    }
+    #[test] fn tightest_skips_not_started() {
+        let p = ProviderUsage { id: "agy", plan: None, status: Status::Ok, fetched_at: None, windows: vec![win(300, 1.0, None), win(300, 19.0, Some(1)), win(10080, 88.0, Some(1))] };
+        assert_eq!(tightest(&p).unwrap().remaining, 19.0);
+    }
+    #[test] fn err_texts() { assert_eq!(err_text(Status::TokenExpired, true), Some("토큰 만료")); assert_eq!(err_text(Status::Ok, false), None); }
+    #[test] fn ease_ends_and_monotonic() {
+        assert_eq!(ease(0.0), 0.0); assert!((ease(1.0) - 1.0).abs() < 1e-4); assert_eq!(ease(2.0), ease(1.0));
+        assert!((1..=100).all(|i| ease(i as f32 / 100.0) >= ease((i - 1) as f32 / 100.0)));
+        assert!(ease(0.5) > 0.8); // 앞에서 빨리 움직이는 곡선
+    }
+    #[test] fn ago_forms() { assert_eq!(ago(NOW - 30_000, NOW), "방금"); assert_eq!(ago(NOW - 5 * M, NOW), "5분 전"); assert_eq!(ago(NOW - 2 * H, NOW), "2시간 전"); }
+}

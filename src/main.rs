@@ -1,0 +1,609 @@
+#![windows_subsystem = "windows"]
+mod agy;
+mod claude;
+mod codex;
+mod fmt;
+mod http;
+mod model;
+mod proc;
+mod state;
+mod sys;
+mod ui;
+
+use model::{ProviderUsage, Status};
+use state::{Settings, Shared, View};
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use ui::{Anim, Built, Gfx, Hit, Kind, Pc, Surface};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+const TRAY_PNG: &[u8] = include_bytes!("../assets/tray.png");
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_APP_DATA: u32 = WM_APP + 2;
+const WM_APP_SHOW: u32 = WM_APP + 3;
+const ID_QUIT: usize = 1;
+const ID_REFRESH: usize = 2;
+const ID_VIEW: usize = 3;
+const ID_LOCK: usize = 4;
+const ID_AUTO: usize = 5;
+const ID_CAPTURE: usize = 6;
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const ID_SHOW: usize = 10; // 10..=14: claude, codex, agy, cpu, mem
+const HOTKEY_LOCK: i32 = 1;
+const T_MINUTE: usize = 1;
+const T_PC: usize = 2;
+const T_ANIM: usize = 3;
+
+struct App {
+    gfx: Gfx,
+    main: HWND,
+    detail: HWND,
+    surf: Surface,
+    surf_detail: Surface,
+    anim: Anim,
+    shared: Arc<Shared>,
+    settings: Settings,
+    vis: Vec<ProviderUsage>,
+    note: Option<&'static str>,
+    built: Option<Built>,
+    hover: bool,
+    seg: Option<usize>,
+    drag: Option<(POINT, POINT, bool)>, // cursor at press, window origin, moved
+    cpu_prev: Option<sys::CpuTimes>,
+    pc: Pc,
+}
+
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+static MAIN: AtomicIsize = AtomicIsize::new(0);
+static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
+
+fn is_main(hwnd: HWND) -> bool {
+    hwnd.0 as isize == MAIN.load(Ordering::Relaxed)
+}
+
+thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn scale(hwnd: HWND) -> f32 {
+    unsafe { GetDpiForWindow(hwnd) as f32 / 96.0 }
+}
+
+fn window_rect(hwnd: HWND) -> RECT {
+    let mut r = RECT::default();
+    unsafe { let _ = GetWindowRect(hwnd, &mut r); }
+    r
+}
+
+fn work_area(r: &RECT) -> RECT {
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut mi);
+        mi.rcWork
+    }
+}
+
+/// Spec 5.4 "창 생성": popup, no taskbar/Alt+Tab, never activated, Acrylic backdrop.
+fn create_window(ex_style: WINDOW_EX_STYLE) -> Result<HWND> {
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let hwnd = CreateWindowExW(
+            ex_style | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            w!("ai-usage"), w!("AI usage"), WS_POPUP, 0, 0, 1, 1, None, None, Some(hinst.into()), None)?;
+        DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 })?;
+        let set = |attr: DWMWINDOWATTRIBUTE, v: u32| {
+            let _ = DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4);
+        };
+        set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+        set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0 as u32);
+        set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32);
+        set(DWMWA_BORDER_COLOR, 0x0030_2e2e); // COLORREF is 0x00BBGGRR → #2e2e30
+        SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
+        Ok(hwnd)
+    }
+}
+
+fn tray(hwnd: HWND, msg: NOTIFY_ICON_MESSAGE, tip: &str) {
+    thread_local! { static ICON: HICON = unsafe { CreateIconFromResourceEx(TRAY_PNG, true, 0x0003_0000, 32, 32, LR_DEFAULTCOLOR).unwrap_or_default() }; }
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        hIcon: ICON.with(|i| *i),
+        ..Default::default()
+    };
+    for (d, s) in nid.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
+        *d = s;
+    }
+    unsafe { let _ = Shell_NotifyIconW(msg, &nid); }
+}
+
+fn exe_path() -> String {
+    let mut buf = [0u16; 1024];
+    let n = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// Autostart is on when HKCU Run\ai-usage points at this exe.
+fn autostart() -> bool {
+    let mut buf = [0u16; 1100];
+    let mut len = (buf.len() * 2) as u32;
+    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("ai-usage"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut len)) }.is_ok();
+    ok && String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]) == format!("\"{}\"", exe_path())
+}
+
+fn set_autostart(on: bool) {
+    unsafe {
+        if on {
+            let v: Vec<u16> = format!("\"{}\"", exe_path()).encode_utf16().chain([0]).collect();
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("ai-usage"), REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32);
+        } else {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("ai-usage"));
+        }
+    }
+}
+
+fn set_locked(hwnd: HWND, locked: bool) {
+    unsafe {
+        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        let lock = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        let ex = if locked { ex | lock } else { ex & !lock };
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex.0 as isize);
+        if locked {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+impl App {
+    fn pc_on(&self) -> bool {
+        self.settings.show[3] || self.settings.show[4]
+    }
+
+    fn pc(&self) -> Option<Pc> {
+        self.pc_on().then(|| Pc { cpu: self.settings.show[3].then_some(self.pc.cpu.flatten()), mem: self.settings.show[4].then_some(self.pc.mem).flatten() })
+    }
+
+    /// New data or settings: recompute what is visible, resize the window to its content, repaint.
+    fn relayout(&mut self) {
+        let ps = self.shared.snapshot();
+        self.vis = state::visible(&ps, &self.settings.show).into_iter().cloned().collect();
+        self.note = if ps.iter().all(|p| p.status == Status::NotInstalled) {
+            Some("설치된 에이전트가 없어요")
+        } else if self.vis.is_empty() && !self.pc_on() {
+            Some("표시할 항목이 없어요. 오른쪽 클릭으로 켜세요")
+        } else {
+            None
+        };
+        let tip = self.vis.iter().map(|p| match fmt::tightest(p).or(p.windows.first()) {
+            Some(w) => format!("{} {}%", fmt::name(p.id, true), w.remaining.round()),
+            None => format!("{} {}", fmt::name(p.id, true), fmt::err_text(p.status, true).unwrap_or("…")),
+        });
+        let tip = tip.collect::<Vec<_>>().join(" · ");
+        tray(self.main, NIM_MODIFY, if tip.is_empty() { "AI 사용량" } else { &tip });
+        let kind = Kind::Main { view: self.settings.view, ps: &self.vis, pc: self.pc(), note: self.note };
+        let Ok(b) = self.gfx.build(&kind, model::now_ms(), self.hover, None) else { return };
+        let s = scale(self.main);
+        let (w, h) = ((b.size.0 * s).ceil() as i32, (b.size.1 * s).ceil() as i32);
+        let r = window_rect(self.main);
+        let wa = work_area(&r);
+        // never dragged: stay anchored top-right at the real size; else keep the spot, pulled back on screen
+        let (x, y) = match self.settings.pos {
+            None => state::top_right((wa.left, wa.top, wa.right, wa.bottom), (w, h), s),
+            Some(_) => (r.left.min(wa.right - w).max(wa.left), r.top.min(wa.bottom - h).max(wa.top)),
+        };
+        if (r.left, r.top, r.right - r.left, r.bottom - r.top) != (x, y, w, h) {
+            unsafe { let _ = SetWindowPos(self.main, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE); }
+        }
+        match self.seg {
+            Some(i) if i < self.vis.len() && self.settings.view == View::Line => self.show_detail(i),
+            _ => self.hide_detail(),
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.main), None, false);
+            let _ = InvalidateRect(Some(self.detail), None, false);
+        }
+    }
+
+    fn hide_detail(&mut self) {
+        self.seg = None;
+        unsafe { let _ = ShowWindow(self.detail, SW_HIDE); }
+    }
+
+    /// Spec 5.4 detail window: under the segment, never past the widget's right edge, above it if no room below.
+    fn show_detail(&mut self, i: usize) {
+        let (Some(p), Some(seg)) = (self.vis.get(i), self.built.as_ref().and_then(|b| b.rect(Hit::Seg(i)))) else { return };
+        let Ok(b) = self.gfx.build(&Kind::Detail(p), model::now_ms(), false, None) else { return };
+        let s = scale(self.main);
+        let (w, h) = ((b.size.0 * s).ceil() as i32, (b.size.1 * s).ceil() as i32);
+        let m = window_rect(self.main);
+        let wa = work_area(&m);
+        let x = (m.left + ((seg.left - 4.0) * s) as i32).min(m.right - w).max(wa.left);
+        let gap = (8.0 * s) as i32;
+        let y = if m.bottom + gap + h <= wa.bottom { m.bottom + gap } else { m.top - gap - h };
+        self.seg = Some(i);
+        unsafe {
+            let _ = SetWindowPos(self.detail, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = InvalidateRect(Some(self.detail), None, false);
+        }
+    }
+
+    fn paint(&mut self, hwnd: HWND) {
+        let now = model::now_ms();
+        if hwnd == self.detail {
+            if let Some(p) = self.seg.and_then(|i| self.vis.get(i)) {
+                if let Ok(b) = self.gfx.build(&Kind::Detail(p), now, false, None) {
+                    let _ = self.gfx.draw(&mut self.surf_detail, hwnd, &b, ui::TINT_DETAIL);
+                }
+            }
+            return;
+        }
+        let kind = Kind::Main { view: self.settings.view, ps: &self.vis, pc: self.pc(), note: self.note };
+        if let Ok(b) = self.gfx.build(&kind, now, self.hover, Some(&mut self.anim)) {
+            let _ = self.gfx.draw(&mut self.surf, hwnd, &b, ui::TINT_MAIN);
+            unsafe {
+                if b.moving {
+                    SetTimer(Some(hwnd), T_ANIM, 16, None);
+                } else {
+                    let _ = KillTimer(Some(hwnd), T_ANIM);
+                }
+            }
+            self.built = Some(b);
+        }
+    }
+
+    /// 2 s PC sample; repaint only when a shown (rounded) value changes.
+    fn sample_pc(&mut self) {
+        let cur = sys::cpu_times();
+        let cpu = self.cpu_prev.map(|p| sys::cpu_pct(p, cur));
+        self.cpu_prev = Some(cur);
+        let next = Pc { cpu: Some(cpu), mem: Some(sys::memory()) };
+        let key = |p: &Pc| (p.cpu.flatten().map(|c| c.round() as i32), p.mem.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))));
+        let changed = key(&next) != key(&self.pc);
+        self.pc = next;
+        if changed {
+            unsafe { let _ = InvalidateRect(Some(self.main), None, false); }
+        }
+    }
+
+    fn update_pc_timer(&mut self) {
+        unsafe {
+            if self.pc_on() && IsWindowVisible(self.main).as_bool() {
+                if self.cpu_prev.is_none() {
+                    self.sample_pc();
+                }
+                SetTimer(Some(self.main), T_PC, 2000, None);
+            } else {
+                let _ = KillTimer(Some(self.main), T_PC);
+                self.cpu_prev = None;
+                self.pc = Pc::default();
+            }
+        }
+    }
+
+    fn menu(&mut self, hwnd: HWND) {
+        unsafe {
+            let m = CreatePopupMenu().unwrap_or_default();
+            let names = ["Claude", "Codex", "Antigravity", "CPU", "메모리"];
+            let ps = self.shared.snapshot();
+            let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w!("표시 항목"));
+            for (i, n) in names.iter().enumerate() {
+                let mut f = MF_STRING;
+                if self.settings.show[i] { f |= MF_CHECKED; }
+                if ps.get(i).is_some_and(|p| p.status == Status::NotInstalled) { f |= MF_GRAYED; }
+                let _ = AppendMenuW(m, f, ID_SHOW + i, &HSTRING::from(*n));
+            }
+            let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+            let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(m, MF_STRING, ID_REFRESH, w!("새로고침"));
+            let _ = AppendMenuW(m, MF_STRING, ID_VIEW, if self.settings.view == View::List { w!("한 줄로 보기") } else { w!("목록으로 보기") });
+            let _ = AppendMenuW(m, check(self.settings.locked), ID_LOCK, w!("잠금\tCtrl+Alt+U"));
+            let _ = AppendMenuW(m, check(autostart()), ID_AUTO, w!("부팅 시 자동 실행"));
+            let _ = AppendMenuW(m, check(self.settings.capture_hidden), ID_CAPTURE, w!("화면 공유에서 숨기기"));
+            let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(m, MF_STRING, ID_QUIT, w!("종료"));
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(hwnd); // lets the menu close on an outside click
+            self.hide_detail(); // the menu's modal loop can't reach App (borrowed), so settle hover state first
+            let cmd = TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, None, hwnd, None).0 as usize;
+            let _ = DestroyMenu(m);
+            self.hover = false; // WM_MOUSELEAVE / WM_APP_DATA sent during the menu were dropped
+            match cmd {
+                ID_QUIT => { let _ = DestroyWindow(self.main); }
+                ID_REFRESH => self.shared.refresh(),
+                ID_VIEW => self.toggle_view(),
+                ID_LOCK => self.toggle_lock(),
+                ID_AUTO => set_autostart(!autostart()),
+                ID_CAPTURE => {
+                    self.settings.capture_hidden ^= true;
+                    self.settings.save();
+                    self.apply_capture();
+                }
+                c if (ID_SHOW..ID_SHOW + 5).contains(&c) => {
+                    self.settings.show[c - ID_SHOW] ^= true;
+                    self.settings.save();
+                    self.shared.set_show(self.settings.show);
+                    self.update_pc_timer();
+                    self.relayout();
+                }
+                _ => {}
+            }
+            if cmd != ID_QUIT {
+                self.relayout();
+            }
+        }
+    }
+
+    fn on_mouse_move(&mut self, hwnd: HWND, x: f32, y: f32) {
+        if let Some((p0, w0, moved)) = &mut self.drag {
+            let mut pt = POINT::default();
+            unsafe { let _ = GetCursorPos(&mut pt); }
+            let (dx, dy) = (pt.x - p0.x, pt.y - p0.y);
+            if *moved || dx.abs() + dy.abs() > 3 {
+                *moved = true;
+                unsafe { let _ = SetWindowPos(hwnd, None, w0.x + dx, w0.y + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+                self.hide_detail();
+            }
+            return;
+        }
+        if !self.hover {
+            self.hover = true;
+            let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+            unsafe { let _ = TrackMouseEvent(&mut t); let _ = InvalidateRect(Some(hwnd), None, false); }
+        }
+        let seg = match self.built.as_ref().map(|b| b.hit(x, y)) { Some(Hit::Seg(i)) => Some(i), _ => None };
+        if seg != self.seg {
+            match seg { Some(i) => self.show_detail(i), None => self.hide_detail() }
+        }
+    }
+
+    fn toggle_view(&mut self) {
+        self.settings.view = if self.settings.view == View::List { View::Line } else { View::List };
+        self.settings.save();
+        self.hide_detail();
+        self.relayout();
+    }
+
+    fn toggle_lock(&mut self) {
+        self.settings.locked ^= true;
+        self.settings.save();
+        self.hide_detail();
+        set_locked(self.main, self.settings.locked);
+    }
+
+    fn apply_capture(&self) {
+        let a = if self.settings.capture_hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        unsafe {
+            let _ = SetWindowDisplayAffinity(self.main, a);
+            let _ = SetWindowDisplayAffinity(self.detail, a);
+        }
+    }
+
+    fn toggle_visible(&mut self) {
+        unsafe {
+            let show = !IsWindowVisible(self.main).as_bool();
+            let _ = ShowWindow(self.main, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            let _ = KillTimer(Some(self.main), T_ANIM); // a hidden window gets no WM_PAINT to stop it
+        }
+        self.hide_detail();
+        self.update_pc_timer();
+        self.relayout();
+    }
+
+    fn on_click(&mut self, x: f32, y: f32) {
+        match self.built.as_ref().map_or(Hit::None, |b| b.hit(x, y)) {
+            Hit::Refresh => self.shared.refresh(),
+            Hit::Toggle => self.toggle_view(),
+            _ => {}
+        }
+    }
+}
+
+fn client_dip(hwnd: HWND, lp: LPARAM) -> (f32, f32) {
+    let s = scale(hwnd);
+    ((lp.0 & 0xffff) as i16 as f32 / s, ((lp.0 >> 16) & 0xffff) as i16 as f32 / s)
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(hwnd, &mut ps);
+                with_app(|a| a.paint(hwnd));
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                let r = &*(lp.0 as *const RECT);
+                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                with_app(|a| if hwnd == a.main { a.relayout() });
+                LRESULT(0)
+            }
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            // DWM draws system backdrops only on active frames; claim "active" forever so Acrylic stays on.
+            WM_NCACTIVATE => DefWindowProcW(hwnd, msg, WPARAM(1), lp),
+            WM_APP_DATA => {
+                with_app(App::relayout);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = client_dip(hwnd, lp);
+                with_app(|a| if hwnd == a.main { a.on_mouse_move(hwnd, x, y) });
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                with_app(|a| {
+                    a.hover = false;
+                    a.hide_detail();
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let r = window_rect(hwnd);
+                with_app(|a| a.drag = Some((pt, POINT { x: r.left, y: r.top }, false)));
+                SetCapture(hwnd);
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = client_dip(hwnd, lp);
+                let moved = with_app(|a| a.drag.take().is_some_and(|d| d.2)).unwrap_or(false);
+                let _ = ReleaseCapture();
+                with_app(|a| {
+                    if moved {
+                        let r = window_rect(hwnd);
+                        a.settings.pos = Some((r.left, r.top));
+                        a.settings.save();
+                    } else {
+                        a.on_click(x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                with_app(|a| a.drag = None);
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                with_app(|a| a.menu(hwnd));
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                with_app(|a| match wp.0 {
+                    T_MINUTE => {
+                        let _ = SetWindowPos(a.main, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        a.relayout();
+                    }
+                    T_PC => a.sample_pc(),
+                    _ => {
+                        let _ = InvalidateRect(Some(a.main), None, false);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_HOTKEY if wp.0 == HOTKEY_LOCK as usize => {
+                with_app(App::toggle_lock);
+                LRESULT(0)
+            }
+            WM_TRAY => {
+                match lp.0 as u32 & 0xffff {
+                    WM_RBUTTONUP => { with_app(|a| a.menu(a.main)); }
+                    WM_LBUTTONUP => { with_app(App::toggle_visible); }
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_APP_SHOW => {
+                with_app(|a| if !IsWindowVisible(a.main).as_bool() { a.toggle_visible() });
+                LRESULT(0)
+            }
+            // Broadcasts reach both windows; act once, from main, without the App borrow (may be inside the menu loop).
+            WM_POWERBROADCAST if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC && is_main(hwnd) => {
+                if let Some(s) = SHARED.get() { s.resume() }
+                LRESULT(1)
+            }
+            // Installers broadcast "Environment" after changing PATH; rescan so new CLIs show up.
+            WM_SETTINGCHANGE if is_main(hwnd) && lp.0 != 0 && PCWSTR(lp.0 as _).to_string().is_ok_and(|s| s == "Environment") => {
+                if let Some(s) = SHARED.get() { s.rescan() }
+                LRESULT(0)
+            }
+            m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) && is_main(hwnd) => {
+                tray(hwnd, NIM_ADD, "AI 사용량");
+                with_app(App::relayout);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                tray(hwnd, NIM_DELETE, "");
+                with_app(|a| a.shared.quit());
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // single instance: wake the running copy and leave (its handle lives until process exit)
+        let _mutex = CreateMutexW(None, false, w!("Local\\ai-usage"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(h) = FindWindowW(w!("ai-usage"), None) {
+                let _ = PostMessageW(Some(h), WM_APP_SHOW, WPARAM(0), LPARAM(0));
+            }
+            return Ok(());
+        }
+        TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: GetModuleHandleW(None)?.into(),
+            lpszClassName: w!("ai-usage"),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let settings = Settings::load();
+        let shared = Shared::new(settings.show);
+        let main = create_window(WINDOW_EX_STYLE(0))?;
+        let detail = create_window(WINDOW_EX_STYLE(0))?;
+        // saved position if it still lands on a monitor, else top-right of the primary work area
+        let on_screen = |&(x, y): &(i32, i32)| !MonitorFromRect(&RECT { left: x, top: y, right: x + 40, bottom: y + 40 }, MONITOR_DEFAULTTONULL).is_invalid();
+        let mut settings = settings;
+        settings.pos = settings.pos.filter(on_screen); // off-screen → None → relayout anchors top-right of the primary monitor
+        if let Some((x, y)) = settings.pos {
+            let _ = SetWindowPos(main, None, x, y, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        let locked = settings.locked;
+        APP.with(|a| -> Result<()> {
+            *a.borrow_mut() = Some(App {
+                gfx: Gfx::new()?, main, detail, surf: Surface::default(), surf_detail: Surface::default(), anim: Anim::default(),
+                shared: shared.clone(), settings: settings.clone(), vis: Vec::new(), note: None, built: None, hover: false, seg: None,
+                drag: None, cpu_prev: None, pc: Pc::default(),
+            });
+            Ok(())
+        })?;
+        let hmain = main.0 as isize;
+        MAIN.store(hmain, Ordering::Relaxed);
+        let _ = SHARED.set(shared.clone());
+        state::start(shared, settings, move || {
+            let _ = PostMessageW(Some(HWND(hmain as _)), WM_APP_DATA, WPARAM(0), LPARAM(0));
+        });
+        tray(main, NIM_ADD, "AI 사용량");
+        let _ = RegisterHotKey(Some(main), HOTKEY_LOCK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'U'));
+        let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
+        if locked {
+            set_locked(main, true);
+        }
+        SetTimer(Some(main), T_MINUTE, 60_000, None);
+        with_app(|a| { a.apply_capture(); a.update_pc_timer(); a.relayout(); });
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Ok(())
+    }
+}
