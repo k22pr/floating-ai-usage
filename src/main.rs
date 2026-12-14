@@ -268,6 +268,7 @@ impl App {
             self.surf_bar = ui::Layered::default();
             self.hide_detail();
             self.bar = if on { create_bar() } else { None };
+            self.gfx.compact = self.bar.is_some();
             self.settings.taskbar = on; // the choice, not the result: startup / TaskbarCreated retry if Explorer wasn't ready
             if self.bar.is_some() {
                 let _ = ShowWindow(self.main, SW_HIDE);

@@ -98,6 +98,7 @@ pub struct Gfx {
     fonts: [IDWriteTextFormat; 4],
     pct_w: f32, // width of "100%" at 13 DIP, reserved in the one-line view
     pub used: bool, // show % used instead of % remaining (Settings::show_used)
+    pub compact: bool, // taskbar: no agent names, no window labels, tighter padding, no toggle button
     cpu_name: String,
     fam: [HSTRING; 2], // text, icon glyphs
 }
@@ -152,7 +153,7 @@ impl Gfx {
             let pick = |a: &str, b: &str| { let a = HSTRING::from(a); if has(&a) { a } else { HSTRING::from(b) } };
             let fam = [pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets")];
             let fonts = make_fonts(&dw, &fam)?;
-            let mut g = Gfx { d2d, dw, typo, fonts, fam, pct_w: 0.0, used: false, cpu_name: sys::cpu_name() };
+            let mut g = Gfx { d2d, dw, typo, fonts, fam, pct_w: 0.0, used: false, compact: false, cpu_name: sys::cpu_name() };
             g.pct_w = g.text("100%", Font::Body, None, 20.0)?.1.ceil();
             Ok(g)
         }
@@ -337,13 +338,14 @@ impl Gfx {
     #[allow(clippy::too_many_arguments)]
     fn line(&self, b: &mut Built, anim: &mut Anim, ps: &[ProviderUsage], pc: Option<Pc>, note: Option<&str>, now: i64, hover: bool) -> Result<()> {
         const H: f32 = 36.0;
-        let mut x = 12.0;
+        let pad = if self.compact { 6.0 } else { 12.0 };
+        let mut x = pad;
         let mut first = note.is_none();
         let sep = |b: &mut Built, x: &mut f32, first: &mut bool| {
             if !std::mem::take(first) {
-                *x += 12.0;
+                *x += pad;
                 b.prims.push(Prim::Fill(rect(*x, 8.0, 1.0, 20.0), ink(0.08), 0.0));
-                *x += 13.0;
+                *x += pad + 1.0;
             }
         };
         let put = |b: &mut Built, x: &mut f32, s: &str, f: Font, c: D2D1_COLOR_F| -> Result<()> {
@@ -359,9 +361,13 @@ impl Gfx {
             sep(b, &mut x, &mut first);
             let start = x;
             b.prims.push(Prim::Icon(icon_index(p.id), x, 10.0));
-            x += 24.0;
-            put(b, &mut x, fmt::name(p.id, true), Font::Small, TEXT2)?;
-            x += 8.0;
+            if self.compact {
+                x += 22.0;
+            } else {
+                x += 24.0;
+                put(b, &mut x, fmt::name(p.id, true), Font::Small, TEXT2)?;
+                x += 8.0;
+            }
             match fmt::tightest(p).or(p.windows.first()) {
                 Some(w) => {
                     let t = anim.get(&format!("{}/l/c", p.id), tone_f(fmt::tone(w.remaining)), 160.0);
@@ -370,13 +376,15 @@ impl Gfx {
                     x += 44.0;
                     let (l, _) = self.text(&format!("{}%", v.round()), Font::Body, Some(self.pct_w), H)?;
                     b.prims.push(Prim::Text(x, 0.0, l, tone_color(TEXT1, t)));
-                    x += self.pct_w + 8.0;
-                    let win = fmt::label(&UsageWindow { group: None, ..w.clone() });
-                    put(b, &mut x, &win, Font::Small, TEXT3)?;
+                    x += self.pct_w;
+                    if !self.compact {
+                        x += 8.0;
+                        put(b, &mut x, &fmt::label(&UsageWindow { group: None, ..w.clone() }), Font::Small, TEXT3)?;
+                    }
                 }
                 None => put(b, &mut x, fmt::err_text(p.status, true).unwrap_or("…"), Font::Small, TEXT2)?,
             }
-            b.hits.push((rect(start - 12.0, 0.0, x - start + 24.0, H), Hit::Seg(i)));
+            b.hits.push((rect(start - pad, 0.0, x - start + 2.0 * pad, H), Hit::Seg(i)));
         }
         if let Some(pc) = pc.filter(|pc| pc.cpu.is_some() || pc.mem.is_some()) {
             sep(b, &mut x, &mut first);
@@ -393,7 +401,11 @@ impl Gfx {
             }
             x -= 8.0;
         }
-        x += 12.0;
+        x += pad;
+        if self.compact {
+            b.size = (x, H);
+            return Ok(());
+        }
         let a = anim.get("btn", if hover { 1.0 } else { 0.0 }, 160.0);
         self.button(b, x, 4.0, ICON_LIST, Hit::Toggle, a)?;
         b.size = (x + 28.0 + 4.0, H);
