@@ -2,7 +2,7 @@
 use crate::i18n::{T, t, tf};
 use crate::model::{ProviderUsage, Status, UsageWindow};
 
-/// Time until reset: "3d 4h" | "2h 13m" | "45m" | not started | resetting.
+/// Time until reset in the UI language ("3d 4h", "3일 4시간", "3日4時間") | not started | resetting.
 pub fn fmt_reset(resets_at: Option<i64>, now: i64) -> String {
     let Some(r) = resets_at else { return t(T::NotStarted).into() };
     let left = r.saturating_sub(now);
@@ -10,10 +10,11 @@ pub fn fmt_reset(resets_at: Option<i64>, now: i64) -> String {
         return t(T::Resetting).into();
     }
     let m = left / 60_000;
+    let (gap, d, h, mi) = (t(T::UnitGap), t(T::Day), t(T::Hour), t(T::Min));
     match (m / 1440, m % 1440 / 60, m % 60) {
-        (d, h, _) if d > 0 => format!("{d}d {h}h"),
-        (_, h, m) if h > 0 => format!("{h}h {m}m"),
-        (_, _, m) => format!("{m}m"),
+        (dd, hh, _) if dd > 0 => format!("{dd}{d}{gap}{hh}{h}"),
+        (_, hh, mm) if hh > 0 => format!("{hh}{h}{gap}{mm}{mi}"),
+        (_, _, mm) => format!("{mm}{mi}"),
     }
 }
 
@@ -119,10 +120,14 @@ use crate::model::{ProviderUsage, Status, UsageWindow};
     const H: i64 = 3_600_000; const M: i64 = 60_000; const NOW: i64 = 1_797_206_400_000; // 2026-12-14T00:00Z
     fn win(minutes: u32, remaining: f32, resets_at: Option<i64>) -> UsageWindow { UsageWindow { group: None, minutes, remaining, resets_at } }
     #[test] fn fmt_reset_forms() {
-        assert_eq!(fmt_reset(Some(NOW + 76 * H), NOW), "3d 4h");
-        assert_eq!(fmt_reset(Some(NOW + 2 * H + 13 * M), NOW), "2h 13m");
-        assert_eq!(fmt_reset(Some(NOW + 45 * M), NOW), "45m");
+        assert_eq!(fmt_reset(Some(NOW + 76 * H), NOW), "3일 4시간");
+        assert_eq!(fmt_reset(Some(NOW + 2 * H + 13 * M), NOW), "2시간 13분");
+        assert_eq!(fmt_reset(Some(NOW + 45 * M), NOW), "45분");
         assert_eq!(fmt_reset(None, NOW), "시작 전");
+        let at = |l| { crate::i18n::set(l); [fmt_reset(Some(NOW + 76 * H), NOW), fmt_reset(Some(NOW + 2 * H + 13 * M), NOW)] };
+        assert_eq!(at(crate::i18n::Lang::En), ["3d 4h", "2h 13m"]);
+        assert_eq!(at(crate::i18n::Lang::Ja), ["3日4時間", "2時間13分"]);
+        assert_eq!(at(crate::i18n::Lang::Zh), ["3天4小时", "2小时13分"]);
     }
     #[test] fn fmt_reset_past() { assert_eq!(fmt_reset(Some(NOW - 1), NOW), "갱신 중"); }
     #[test] fn extremes_do_not_panic() { let _ = fmt_reset(Some(i64::MAX), i64::MIN); let _ = ago(i64::MIN, i64::MAX); assert_eq!(pace(&win(300, 1.0, Some(i64::MAX)), i64::MIN), Some(1.0)); }

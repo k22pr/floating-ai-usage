@@ -44,7 +44,8 @@ pub enum T {
     NotStarted, Resetting, Hours5, Weekly, OtherModels,
     TokenExpiredLong, TokenExpired, LoginNeeded, ReadFailedLong, ReadFailed,
     JustNow, MinAgo, HoursAgo, Updated, Stale, Loading, Memory, NoAgents, NothingShown, UsedSuffix, AppName,
-    MenuShow, Refresh, ToLine, ToList, Lock, Autostart, ToRemaining, ToUsed, HideCapture, Language, Quit,
+    MenuShow, Refresh, ToLine, ToList, Lock, Autostart, ToRemaining, ToUsed, HideCapture, Language,
+    Day, Hour, Min, UnitGap, Quit,
 }
 
 const N: usize = T::Quit as usize + 1;
@@ -56,25 +57,29 @@ static TEXT: [[&str; N]; 4] = [
      "방금", "{}분 전", "{}시간 전", "{} 갱신", "{} 값", "불러오는 중", "메모리", "설치된 에이전트가 없어요",
      "표시할 항목이 없어요. 오른쪽 클릭으로 켜세요", " 사용", "AI 사용량",
      "표시 항목", "새로고침", "한 줄로 보기", "목록으로 보기", "잠금\tCtrl+Alt+U", "부팅 시 자동 실행",
-     "남은 양으로 보기", "사용량으로 보기", "화면 공유에서 숨기기", "언어", "종료"],
+     "남은 양으로 보기", "사용량으로 보기", "화면 공유에서 숨기기", "언어",
+     "일", "시간", "분", " ", "종료"],
     ["Not used", "Resetting", "5h", "Weekly", "Other",
      "Token expired. Run claude once.", "Token expired", "Sign in needed", "Couldn't read usage", "Read failed",
      "just now", "{}m ago", "{}h ago", "Updated {}", "from {}", "Loading", "Memory", "No agents installed",
      "Nothing to show. Right-click to turn items on", " used", "AI usage",
      "Show", "Refresh", "One-line view", "List view", "Lock\tCtrl+Alt+U", "Start with Windows",
-     "Show remaining", "Show used", "Hide from screen sharing", "Language", "Quit"],
+     "Show remaining", "Show used", "Hide from screen sharing", "Language",
+     "d", "h", "m", " ", "Quit"],
     ["未開始", "リセット中", "5時間", "週間", "外部モデル",
      "トークンの期限が切れました。claude を一度実行してください。", "期限切れ", "ログインが必要", "使用量を取得できません", "取得失敗",
      "たった今", "{}分前", "{}時間前", "{}更新", "{}の値", "読み込み中", "メモリ", "エージェントがインストールされていません",
      "表示する項目がありません。右クリックでオンにしてください", " 使用", "AI 使用量",
      "表示項目", "更新", "1行表示", "リスト表示", "ロック\tCtrl+Alt+U", "Windows 起動時に実行",
-     "残量で表示", "使用量で表示", "画面共有で非表示", "言語", "終了"],
+     "残量で表示", "使用量で表示", "画面共有で非表示", "言語",
+     "日", "時間", "分", "", "終了"],
     ["未开始", "重置中", "5小时", "每周", "外部模型",
      "令牌已过期，请运行一次 claude。", "令牌过期", "需要登录", "无法读取用量", "读取失败",
      "刚刚", "{}分钟前", "{}小时前", "{}更新", "{}的数据", "加载中", "内存", "未安装任何代理",
      "没有可显示的项目。右键单击以开启", " 已用", "AI 用量",
      "显示项目", "刷新", "单行视图", "列表视图", "锁定\tCtrl+Alt+U", "开机自动启动",
-     "显示剩余", "显示已用", "在屏幕共享中隐藏", "语言", "退出"],
+     "显示剩余", "显示已用", "在屏幕共享中隐藏", "语言",
+     "天", "小时", "分", "", "退出"],
 ];
 
 pub fn t(k: T) -> &'static str {
