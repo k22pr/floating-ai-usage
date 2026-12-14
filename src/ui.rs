@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, UpdateLayeredWindow, ULW_ALPHA};
 use windows::core::*;
 use windows_numerics::Vector2;
 
@@ -443,34 +444,101 @@ impl Gfx {
         let (Some(br), Some(icons)) = (s.brush.clone(), s.icons.clone()) else { return Ok(()) };
         unsafe {
             rt.BeginDraw();
-            rt.Clear(Some(&D2D1_COLOR_F::default()));
-            let size = rt.GetSize();
-            br.SetColor(&rgba(20, 20, 21, tint));
-            rt.FillRectangle(&rect(0.0, 0.0, size.width, size.height), &br);
-            for p in &b.prims {
-                match p {
-                    Prim::Fill(r, c, rad) => {
-                        br.SetColor(c);
-                        if *rad > 0.0 {
-                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: *r, radiusX: *rad, radiusY: *rad }, &br);
-                        } else {
-                            rt.FillRectangle(r, &br);
-                        }
-                    }
-                    Prim::Text(x, y, l, c) => {
-                        br.SetColor(c);
-                        rt.DrawTextLayout(Vector2 { X: *x, Y: *y }, l, &br, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    }
-                    Prim::Icon(i, x, y) => {
-                        let src = rect(0.0, *i as f32 * 32.0, 32.0, 32.0);
-                        rt.DrawBitmap(&icons, Some(&rect(*x, *y, 16.0, 16.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src));
-                    }
-                }
-            }
+            paint_prims(&rt, &br, &icons, b, rgba(20, 20, 21, tint), 0.0);
             if rt.EndDraw(None, None).is_err() {
                 *s = Surface::default(); // D2DERR_RECREATE_TARGET: rebuild and paint again right away
-                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
+        }
+        Ok(())
+    }
+}
+
+/// Clear to transparent, lay the background, then the primitives. Between BeginDraw and EndDraw.
+unsafe fn paint_prims(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, icons: &ID2D1Bitmap, b: &Built, bg: D2D1_COLOR_F, radius: f32) {
+    unsafe {
+        rt.Clear(Some(&D2D1_COLOR_F::default()));
+        let size = rt.GetSize();
+        br.SetColor(&bg);
+        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(0.0, 0.0, size.width, size.height), radiusX: radius, radiusY: radius }, br);
+        for p in &b.prims {
+            match p {
+                Prim::Fill(r, c, rad) => {
+                    br.SetColor(c);
+                    if *rad > 0.0 {
+                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: *r, radiusX: *rad, radiusY: *rad }, br);
+                    } else {
+                        rt.FillRectangle(r, br);
+                    }
+                }
+                Prim::Text(x, y, l, c) => {
+                    br.SetColor(c);
+                    rt.DrawTextLayout(Vector2 { X: *x, Y: *y }, l, br, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
+                Prim::Icon(i, x, y) => {
+                    let src = rect(0.0, *i as f32 * 32.0, 32.0, 32.0);
+                    rt.DrawBitmap(icons, Some(&rect(*x, *y, 16.0, 16.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src));
+                }
+            }
+        }
+    }
+}
+
+/// Per-pixel-alpha surface for the taskbar bar: Direct2D into a DIB, shown with UpdateLayeredWindow
+/// (a layered child window gets no WM_PAINT, and Acrylic doesn't apply to child windows).
+#[derive(Default)]
+pub struct Layered {
+    rt: Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush, ID2D1Bitmap)>,
+    dib: Option<(HDC, HBITMAP, i32, i32)>,
+}
+
+impl Drop for Layered {
+    fn drop(&mut self) {
+        if let Some((dc, bmp, ..)) = self.dib.take() {
+            unsafe { let _ = DeleteObject(bmp.into()); let _ = DeleteDC(dc); }
+        }
+    }
+}
+
+impl Gfx {
+    /// `bg_alpha` must stay ≥ 1/255: fully transparent pixels let clicks fall through to the taskbar.
+    pub fn draw_layered(&self, s: &mut Layered, hwnd: HWND, b: &Built, bg_alpha: f32) -> Result<()> {
+        unsafe {
+            let mut rc = RECT::default();
+            GetClientRect(hwnd, &mut rc)?;
+            let (w, h) = (rc.right.max(1), rc.bottom.max(1));
+            if s.dib.as_ref().is_none_or(|d| (d.2, d.3) != (w, h)) {
+                if let Some((dc, bmp, ..)) = s.dib.take() { let _ = DeleteObject(bmp.into()); let _ = DeleteDC(dc); }
+                let dc = CreateCompatibleDC(None);
+                let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                let mut bits = std::ptr::null_mut();
+                let bmp = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0)?;
+                SelectObject(dc, bmp.into());
+                s.dib = Some((dc, bmp, w, h));
+            }
+            let Some((dc, ..)) = s.dib else { return Ok(()) };
+            if s.rt.is_none() {
+                let pf = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+                let props = D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE, pixelFormat: pf, ..Default::default() };
+                let rt = self.d2d.CreateDCRenderTarget(&props)?;
+                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); // ClearType fringes on a transparent surface
+                let bp = D2D1_BITMAP_PROPERTIES { pixelFormat: pf, dpiX: 96.0, dpiY: 96.0 };
+                let icons = rt.CreateBitmap(D2D_SIZE_U { width: 32, height: 96 }, Some(ICONS.as_ptr() as _), 128, &bp)?;
+                let br = rt.CreateSolidColorBrush(&TEXT1, None)?;
+                s.rt = Some((rt, br, icons));
+            }
+            let Some((rt, br, icons)) = &s.rt else { return Ok(()) };
+            let dpi = GetDpiForWindow(hwnd) as f32;
+            rt.SetDpi(dpi, dpi);
+            rt.BindDC(dc, &rc)?;
+            rt.BeginDraw();
+            paint_prims(rt, br, icons, b, rgba(20, 20, 21, bg_alpha), 6.0);
+            if rt.EndDraw(None, None).is_err() {
+                s.rt = None;
+                return Ok(());
+            }
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            UpdateLayeredWindow(hwnd, None, None, Some(&SIZE { cx: w, cy: h }), Some(dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)?;
         }
         Ok(())
     }

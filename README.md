@@ -63,6 +63,10 @@ cargo test
 - 언어: 한국어 · English · 日本語 · 中文 (처음에는 Windows 표시 언어를 따르고, 그 밖의 언어면 영어)
 - 부팅 시 자동 실행 (`HKCU\...\Run`에 등록)
 - 화면 공유에서 숨기기 (화면 녹화·공유·캡처에 위젯이 찍히지 않음)
+- **작업 표시줄에 넣기**: 한 줄 보기를 작업 표시줄 안, 알림 영역 바로 왼쪽에 넣습니다. 떠 있는 위젯은 숨겨지고, 마우스를 올리면 상세 창이 작업 표시줄 위에 뜹니다. 다시 누르면 떠 있는 위젯으로 돌아갑니다
+  - 문서화되지 않은 방식(작업 표시줄 창의 자식 창)이라 Windows 업데이트로 깨질 수 있습니다
+  - 주 모니터의 작업 표시줄만 지원하고, 이 모드에서는 끌어 옮기기·잠금·화면 공유에서 숨기기가 적용되지 않습니다
+  - 작업 버튼과 겹칠 만큼 자리가 없으면 잠시 숨겨집니다
 
 설정은 `%APPDATA%\ai-usage\settings.json`에 저장됩니다.
 
@@ -75,6 +79,7 @@ cargo test
   "show_used": false,
   "interval_min": [15, 5, 15],
   "show": [true, true, true, true, true],
+  "taskbar": false,
   "lang": "ko"
 }
 ```
@@ -122,6 +127,7 @@ src/
   fmt.rs     표시 문자열, 색 단계, 애니메이션 곡선
   sys.rs     PC CPU·메모리
   i18n.rs    화면 문구 (한국어·영어·일본어·중국어)
+build.rs     assets/app.manifest(Windows 8+ 호환 선언) 포함 — 작업 표시줄 모드의 레이어드 자식 창에 필요
 ```
 
 의존성은 `windows`(+ 같은 저장소의 `windows-numerics`), `serde`, `serde_json`뿐입니다.

@@ -23,12 +23,13 @@ pub struct Settings {
     pub show_used: bool,        // % used instead of % remaining
     pub interval_min: [u32; 3], // claude, codex, agy
     pub show: [bool; 5],        // claude, codex, agy, cpu, mem
+    pub taskbar: bool,          // live inside the taskbar instead of floating
     pub lang: Option<String>,   // "ko" | "en" | "ja" | "zh"; None = Windows display language
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, interval_min: [15, 5, 15], show: [true; 5], lang: None }
+        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, interval_min: [15, 5, 15], show: [true; 5], taskbar: false, lang: None }
     }
 }
 
@@ -63,6 +64,7 @@ impl Settings {
         take(&o, "show", &mut s.show);
         take(&o, "show_used", &mut s.show_used);
         take(&o, "lang", &mut s.lang);
+        take(&o, "taskbar", &mut s.taskbar);
         s
     }
 
@@ -128,6 +130,13 @@ pub fn visible<'a>(ps: &'a [ProviderUsage], show: &[bool; 5]) -> Vec<&'a Provide
 pub fn top_right(work: (i32, i32, i32, i32), size: (i32, i32), scale: f32) -> (i32, i32) {
     let inset = (24.0 * scale).round() as i32;
     (work.2 - size.0 - inset, work.1 + inset)
+}
+
+/// Where the bar sits inside the taskbar (screen rect `tb`), in taskbar client coords: right edge `gap` left of
+/// the tray, centred vertically. None if it would run into the task buttons.
+pub fn taskbar_slot(tb: (i32, i32, i32, i32), tray_left: i32, tasks_right: i32, (w, h): (i32, i32), gap: i32) -> Option<(i32, i32)> {
+    let x = tray_left - gap - w;
+    (x >= tasks_right + gap).then_some((x - tb.0, (tb.3 - tb.1 - h) / 2))
 }
 
 // Pending wake-up reasons, OR-ed together so none is lost while a fetch runs.
@@ -352,5 +361,14 @@ mod tests {
     #[test] fn lang_saved() {
         assert_eq!(Settings::default().lang, None); // follow Windows
         assert_eq!(Settings::parse(br#"{"lang":"ja"}"#).lang.as_deref(), Some("ja"));
+    }
+    #[test] fn taskbar_slot_left_of_tray() {
+        let tb = (0, 1392, 5120, 1440); // 48 px taskbar, screen coords
+        // right edge 8 px left of the tray, centred vertically; result in taskbar client coords
+        assert_eq!(taskbar_slot(tb, 4882, 2693, (584, 36), 8), Some((4882 - 8 - 584, 6)));
+        // would run into the task buttons → no slot
+        assert_eq!(taskbar_slot(tb, 3000, 2693, (584, 36), 8), None);
+        assert!(Settings::parse(br#"{"taskbar":true}"#).taskbar);
+        assert!(!Settings::default().taskbar);
     }
 }

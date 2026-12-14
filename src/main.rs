@@ -36,6 +36,7 @@ const TRAY_PNG: &[u8] = include_bytes!("../assets/tray.png");
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_APP_DATA: u32 = WM_APP + 2;
 const WM_APP_SHOW: u32 = WM_APP + 3;
+const WM_APP_PAINT: u32 = WM_APP + 4; // the taskbar bar is layered: no WM_PAINT, so repaints are posted
 const ID_QUIT: usize = 1;
 const ID_REFRESH: usize = 2;
 const ID_VIEW: usize = 3;
@@ -43,6 +44,7 @@ const ID_LOCK: usize = 4;
 const ID_AUTO: usize = 5;
 const ID_CAPTURE: usize = 6;
 const ID_USED: usize = 7;
+const ID_TASKBAR: usize = 8;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ID_SHOW: usize = 10; // 10..=14: claude, codex, agy, cpu, mem
 const ID_LANG: usize = 20; // 20..=23: i18n::ALL
@@ -50,6 +52,7 @@ const HOTKEY_LOCK: i32 = 1;
 const T_MINUTE: usize = 1;
 const T_PC: usize = 2;
 const T_ANIM: usize = 3;
+const T_BAR: usize = 4; // re-place the bar: tray width changes as icons come and go
 
 struct App {
     gfx: Gfx,
@@ -57,6 +60,8 @@ struct App {
     detail: HWND,
     surf: Surface,
     surf_detail: Surface,
+    bar: Option<HWND>, // taskbar mode: layered child of Shell_TrayWnd; `main` stays hidden
+    surf_bar: ui::Layered,
     anim: Anim,
     shared: Arc<Shared>,
     settings: Settings,
@@ -203,10 +208,76 @@ impl App {
         });
         let tip = tip.collect::<Vec<_>>().join(" · ");
         tray(self.main, NIM_MODIFY, if tip.is_empty() { t(T::AppName) } else { &tip });
-        let kind = Kind::Main { view: self.settings.view, ps: &self.vis, pc: self.pc(), note: self.note };
-        let Ok(b) = self.gfx.build(&kind, model::now_ms(), self.hover, None) else { return };
-        let s = scale(self.main);
+        let kind = Kind::Main { view: self.view(), ps: &self.vis, pc: self.pc(), note: self.note };
+        let Ok(b) = self.gfx.build(&kind, model::now_ms(), self.hover && self.bar.is_none(), None) else { return };
+        let s = scale(self.content());
         let (w, h) = ((b.size.0 * s).ceil() as i32, (b.size.1 * s).ceil() as i32);
+        if self.bar.is_some() {
+            self.place_bar(Some((w, h)));
+        } else {
+            self.place_main(w, h, s);
+        }
+        match self.seg {
+            Some(i) if i < self.vis.len() && self.view() == View::Line => self.show_detail(i),
+            _ => self.hide_detail(),
+        }
+        self.invalidate();
+        unsafe { let _ = InvalidateRect(Some(self.detail), None, false); }
+    }
+
+    fn view(&self) -> View {
+        if self.bar.is_some() { View::Line } else { self.settings.view }
+    }
+
+    /// The window showing the usage: the taskbar bar in taskbar mode, else the floating widget.
+    fn content(&self) -> HWND {
+        self.bar.unwrap_or(self.main)
+    }
+
+    fn invalidate(&self) {
+        unsafe {
+            match self.bar {
+                Some(b) => { let _ = PostMessageW(Some(b), WM_APP_PAINT, WPARAM(0), LPARAM(0)); }
+                None => { let _ = InvalidateRect(Some(self.main), None, false); }
+            }
+        }
+    }
+
+    /// Inside the taskbar, just left of the tray, on top of Explorer's own children. `size` None keeps the current size.
+    fn place_bar(&self, size: Option<(i32, i32)>) {
+        let Some(bar) = self.bar else { return };
+        let r = window_rect(bar);
+        let size = size.unwrap_or((r.right - r.left, r.bottom - r.top));
+        let Some((tb, tray_left, tasks_right)) = taskbar_layout() else { return };
+        let gap = (8.0 * scale(bar)).round() as i32;
+        if let Some((x, y)) = state::taskbar_slot((tb.left, tb.top, tb.right, tb.bottom), tray_left, tasks_right, size, gap) {
+            unsafe { let _ = SetWindowPos(bar, Some(HWND_TOP), x, y, size.0, size.1, SWP_NOACTIVATE); }
+        }
+    }
+
+    fn set_taskbar(&mut self, on: bool) {
+        unsafe {
+            if let Some(b) = self.bar.take() {
+                let _ = KillTimer(Some(self.main), T_BAR);
+                let _ = DestroyWindow(b);
+            }
+            self.surf_bar = ui::Layered::default();
+            self.hide_detail();
+            self.bar = if on { create_bar() } else { None };
+            self.settings.taskbar = self.bar.is_some();
+            if self.bar.is_some() {
+                let _ = ShowWindow(self.main, SW_HIDE);
+                let _ = KillTimer(Some(self.main), T_ANIM);
+                SetTimer(Some(self.main), T_BAR, 2000, None);
+            } else {
+                let _ = ShowWindow(self.main, SW_SHOWNOACTIVATE);
+            }
+        }
+        self.update_pc_timer();
+        self.relayout();
+    }
+
+    fn place_main(&self, w: i32, h: i32, s: f32) {
         let r = window_rect(self.main);
         let wa = work_area(&r);
         // never dragged: stay anchored top-right at the real size; else keep the spot, pulled back on screen
@@ -216,14 +287,6 @@ impl App {
         };
         if (r.left, r.top, r.right - r.left, r.bottom - r.top) != (x, y, w, h) {
             unsafe { let _ = SetWindowPos(self.main, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE); }
-        }
-        match self.seg {
-            Some(i) if i < self.vis.len() && self.settings.view == View::Line => self.show_detail(i),
-            _ => self.hide_detail(),
-        }
-        unsafe {
-            let _ = InvalidateRect(Some(self.main), None, false);
-            let _ = InvalidateRect(Some(self.detail), None, false);
         }
     }
 
@@ -236,9 +299,9 @@ impl App {
     fn show_detail(&mut self, i: usize) {
         let (Some(p), Some(seg)) = (self.vis.get(i), self.built.as_ref().and_then(|b| b.rect(Hit::Seg(i)))) else { return };
         let Ok(b) = self.gfx.build(&Kind::Detail(p), model::now_ms(), false, None) else { return };
-        let s = scale(self.main);
+        let s = scale(self.content());
         let (w, h) = ((b.size.0 * s).ceil() as i32, (b.size.1 * s).ceil() as i32);
-        let m = window_rect(self.main);
+        let m = window_rect(self.content());
         let wa = work_area(&m);
         let x = (m.left + ((seg.left - 4.0) * s) as i32).min(m.right - w).max(wa.left);
         let gap = (8.0 * s) as i32;
@@ -260,9 +323,13 @@ impl App {
             }
             return;
         }
-        let kind = Kind::Main { view: self.settings.view, ps: &self.vis, pc: self.pc(), note: self.note };
-        if let Ok(b) = self.gfx.build(&kind, now, self.hover, Some(&mut self.anim)) {
-            let _ = self.gfx.draw(&mut self.surf, hwnd, &b, ui::TINT_MAIN);
+        let kind = Kind::Main { view: self.view(), ps: &self.vis, pc: self.pc(), note: self.note };
+        if let Ok(b) = self.gfx.build(&kind, now, self.hover && self.bar.is_none(), Some(&mut self.anim)) {
+            let _ = if Some(hwnd) == self.bar {
+                self.gfx.draw_layered(&mut self.surf_bar, hwnd, &b, if light_taskbar() { 0.85 } else { 1.5 / 255.0 })
+            } else {
+                self.gfx.draw(&mut self.surf, hwnd, &b, ui::TINT_MAIN)
+            };
             unsafe {
                 if b.moving {
                     SetTimer(Some(hwnd), T_ANIM, 16, None);
@@ -284,13 +351,13 @@ impl App {
         let changed = key(&next) != key(&self.pc);
         self.pc = next;
         if changed {
-            unsafe { let _ = InvalidateRect(Some(self.main), None, false); }
+            self.invalidate();
         }
     }
 
     fn update_pc_timer(&mut self) {
         unsafe {
-            if self.pc_on() && IsWindowVisible(self.main).as_bool() {
+            if self.pc_on() && IsWindowVisible(self.content()).as_bool() {
                 if self.cpu_prev.is_none() {
                     self.sample_pc();
                 }
@@ -324,6 +391,7 @@ impl App {
             item(check(autostart()), ID_AUTO, T::Autostart);
             item(MF_STRING, ID_USED, if self.settings.show_used { T::ToRemaining } else { T::ToUsed });
             item(check(self.settings.capture_hidden), ID_CAPTURE, T::HideCapture);
+            item(check(self.bar.is_some()), ID_TASKBAR, T::Taskbar);
             let langs = CreatePopupMenu().unwrap_or_default();
             for (i, l) in i18n::ALL.into_iter().enumerate() {
                 let _ = AppendMenuW(langs, check(l == i18n::get()), ID_LANG + i, &HSTRING::from(l.native()));
@@ -344,6 +412,10 @@ impl App {
                 ID_VIEW => self.toggle_view(),
                 ID_LOCK => self.toggle_lock(),
                 ID_AUTO => set_autostart(!autostart()),
+                ID_TASKBAR => {
+                    self.set_taskbar(self.bar.is_none());
+                    self.settings.save();
+                }
                 ID_USED => {
                     self.settings.show_used ^= true;
                     self.settings.save();
@@ -391,7 +463,8 @@ impl App {
         if !self.hover {
             self.hover = true;
             let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-            unsafe { let _ = TrackMouseEvent(&mut t); let _ = InvalidateRect(Some(hwnd), None, false); }
+            unsafe { let _ = TrackMouseEvent(&mut t); }
+            self.invalidate();
         }
         let seg = match self.built.as_ref().map(|b| b.hit(x, y)) { Some(Hit::Seg(i)) => Some(i), _ => None };
         if seg != self.seg {
@@ -423,9 +496,10 @@ impl App {
 
     fn toggle_visible(&mut self) {
         unsafe {
-            let show = !IsWindowVisible(self.main).as_bool();
-            let _ = ShowWindow(self.main, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
-            let _ = KillTimer(Some(self.main), T_ANIM); // a hidden window gets no WM_PAINT to stop it
+            let w = self.content();
+            let show = !IsWindowVisible(w).as_bool();
+            let _ = ShowWindow(w, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            let _ = KillTimer(Some(w), T_ANIM); // a hidden window gets no WM_PAINT to stop it
         }
         self.hide_detail();
         self.update_pc_timer();
@@ -435,10 +509,39 @@ impl App {
     fn on_click(&mut self, x: f32, y: f32) {
         match self.built.as_ref().map_or(Hit::None, |b| b.hit(x, y)) {
             Hit::Refresh => self.shared.refresh(),
-            Hit::Toggle => self.toggle_view(),
+            Hit::Toggle if self.bar.is_none() => self.toggle_view(),
             _ => {}
         }
     }
+}
+
+/// Layered child of the taskbar, created from our thread (cross-process parent). Needs the app manifest's
+/// Windows 8+ compatibility, else layered child windows are refused.
+fn create_bar() -> Option<HWND> {
+    unsafe {
+        let tb = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+        let hinst = GetModuleHandleW(None).ok()?;
+        CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("ai-usage"), w!("AI usage"), WS_CHILD | WS_VISIBLE,
+            0, 0, 1, 1, Some(tb), None, Some(hinst.into()), None).ok()
+    }
+}
+
+/// Primary taskbar's screen rect, the tray's left edge and the task buttons' right edge.
+fn taskbar_layout() -> Option<(RECT, i32, i32)> {
+    unsafe {
+        let tb = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+        let tray = FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), None).ok()?;
+        let r = window_rect(tb);
+        let tasks = FindWindowExW(Some(tb), None, w!("MSTaskSwWClass"), None).ok().map_or(r.left, |h| window_rect(h).right);
+        Some((r, window_rect(tray).left, tasks))
+    }
+}
+
+/// Light taskbar: the bar gets a dark backing so its light text stays readable.
+fn light_taskbar() -> bool {
+    let (mut v, mut len) = (0u32, 4u32);
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("SystemUsesLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut len)) }.is_ok() && v == 1
 }
 
 fn client_dip(hwnd: HWND, lp: LPARAM) -> (f32, f32) {
@@ -465,20 +568,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             // DWM draws system backdrops only on active frames; claim "active" forever so Acrylic stays on.
             WM_NCACTIVATE => DefWindowProcW(hwnd, msg, WPARAM(1), lp),
+            WM_APP_PAINT => {
+                with_app(|a| a.paint(hwnd));
+                LRESULT(0)
+            }
             WM_APP_DATA => {
                 with_app(App::relayout);
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
                 let (x, y) = client_dip(hwnd, lp);
-                with_app(|a| if hwnd == a.main { a.on_mouse_move(hwnd, x, y) });
+                with_app(|a| if hwnd == a.content() { a.on_mouse_move(hwnd, x, y) });
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
                 with_app(|a| {
                     a.hover = false;
                     a.hide_detail();
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    a.invalidate();
                 });
                 LRESULT(0)
             }
@@ -486,8 +593,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let r = window_rect(hwnd);
-                with_app(|a| a.drag = Some((pt, POINT { x: r.left, y: r.top }, false)));
-                SetCapture(hwnd);
+                if with_app(|a| a.bar != Some(hwnd)).unwrap_or(false) { // the bar stays put in the taskbar
+                    with_app(|a| a.drag = Some((pt, POINT { x: r.left, y: r.top }, false)));
+                    SetCapture(hwnd);
+                }
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
@@ -510,7 +619,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
-                with_app(|a| a.menu(hwnd));
+                with_app(|a| a.menu(a.main)); // not the bar: SetForegroundWindow on Explorer's child is unreliable
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -520,9 +629,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         a.relayout();
                     }
                     T_PC => a.sample_pc(),
-                    _ => {
-                        let _ = InvalidateRect(Some(a.main), None, false);
-                    }
+                    T_BAR => a.place_bar(None),
+                    _ => a.invalidate(),
                 });
                 LRESULT(0)
             }
@@ -539,7 +647,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_APP_SHOW => {
-                with_app(|a| if !IsWindowVisible(a.main).as_bool() { a.toggle_visible() });
+                with_app(|a| if !IsWindowVisible(a.content()).as_bool() { a.toggle_visible() });
                 LRESULT(0)
             }
             // Broadcasts reach both windows; act once, from main, without the App borrow (may be inside the menu loop).
@@ -554,9 +662,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) && is_main(hwnd) => {
                 tray(hwnd, NIM_ADD, t(T::AppName));
-                with_app(App::relayout);
+                with_app(|a| if a.settings.taskbar { a.set_taskbar(true) } else { a.relayout() }); // new Explorer: new taskbar to live in
                 LRESULT(0)
             }
+            WM_DESTROY if !is_main(hwnd) => LRESULT(0), // the bar dies with Explorer; TaskbarCreated rebuilds it
             WM_DESTROY => {
                 tray(hwnd, NIM_DELETE, "");
                 with_app(|a| a.shared.quit());
@@ -600,10 +709,10 @@ fn main() -> Result<()> {
         if let Some((x, y)) = settings.pos {
             let _ = SetWindowPos(main, None, x, y, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        let locked = settings.locked;
+        let (locked, in_taskbar) = (settings.locked, settings.taskbar);
         APP.with(|a| -> Result<()> {
             *a.borrow_mut() = Some(App {
-                gfx: Gfx::new()?, main, detail, surf: Surface::default(), surf_detail: Surface::default(), anim: Anim::default(),
+                gfx: Gfx::new()?, main, detail, surf: Surface::default(), surf_detail: Surface::default(), bar: None, surf_bar: ui::Layered::default(), anim: Anim::default(),
                 shared: shared.clone(), settings: settings.clone(), vis: Vec::new(), note: None, built: None, hover: false, seg: None,
                 drag: None, cpu_prev: None, pc: Pc::default(),
             });
@@ -617,12 +726,20 @@ fn main() -> Result<()> {
         });
         tray(main, NIM_ADD, t(T::AppName));
         let _ = RegisterHotKey(Some(main), HOTKEY_LOCK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'U'));
-        let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
+        if !in_taskbar {
+            let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
+        }
         if locked {
             set_locked(main, true);
         }
         SetTimer(Some(main), T_MINUTE, 60_000, None);
-        with_app(|a| { a.gfx.used = a.settings.show_used; a.apply_capture(); a.update_pc_timer(); a.relayout(); });
+        with_app(|a| {
+            a.gfx.used = a.settings.show_used;
+            a.apply_capture();
+            if a.settings.taskbar { a.set_taskbar(true) } // falls back to floating if the taskbar can't host it
+            a.update_pc_timer();
+            a.relayout();
+        });
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
