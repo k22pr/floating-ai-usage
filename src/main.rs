@@ -250,8 +250,12 @@ impl App {
         let size = size.unwrap_or((r.right - r.left, r.bottom - r.top));
         let Some((tb, tray_left, tasks_right)) = taskbar_layout() else { return };
         let gap = (8.0 * scale(bar)).round() as i32;
-        if let Some((x, y)) = state::taskbar_slot((tb.left, tb.top, tb.right, tb.bottom), tray_left, tasks_right, size, gap) {
-            unsafe { let _ = SetWindowPos(bar, Some(HWND_TOP), x, y, size.0, size.1, SWP_NOACTIVATE); }
+        unsafe {
+            match state::taskbar_slot((tb.left, tb.top, tb.right, tb.bottom), tray_left, tasks_right, size, gap) {
+                Some((x, y)) => { let _ = SetWindowPos(bar, Some(HWND_TOP), x, y, size.0, size.1, SWP_NOACTIVATE); }
+                // no room: park it outside the taskbar (clipped, takes no clicks); not SW_HIDE, the tray toggle keys off visibility
+                None => { let _ = SetWindowPos(bar, None, -size.0 - 1, 0, size.0, size.1, SWP_NOZORDER | SWP_NOACTIVATE); }
+            }
         }
     }
 
@@ -264,7 +268,7 @@ impl App {
             self.surf_bar = ui::Layered::default();
             self.hide_detail();
             self.bar = if on { create_bar() } else { None };
-            self.settings.taskbar = self.bar.is_some();
+            self.settings.taskbar = on; // the choice, not the result: startup / TaskbarCreated retry if Explorer wasn't ready
             if self.bar.is_some() {
                 let _ = ShowWindow(self.main, SW_HIDE);
                 let _ = KillTimer(Some(self.main), T_ANIM);
@@ -386,11 +390,12 @@ impl App {
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
             let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
             item(MF_STRING, ID_REFRESH, T::Refresh);
-            item(MF_STRING, ID_VIEW, if self.settings.view == View::List { T::ToLine } else { T::ToList });
-            item(check(self.settings.locked), ID_LOCK, T::Lock);
+            let off = if self.bar.is_some() { MF_GRAYED } else { MENU_ITEM_FLAGS(0) }; // floating-only items
+            item(MF_STRING | off, ID_VIEW, if self.settings.view == View::List { T::ToLine } else { T::ToList });
+            item(check(self.settings.locked) | off, ID_LOCK, T::Lock);
             item(check(autostart()), ID_AUTO, T::Autostart);
             item(MF_STRING, ID_USED, if self.settings.show_used { T::ToRemaining } else { T::ToUsed });
-            item(check(self.settings.capture_hidden), ID_CAPTURE, T::HideCapture);
+            item(check(self.settings.capture_hidden) | off, ID_CAPTURE, T::HideCapture);
             item(check(self.bar.is_some()), ID_TASKBAR, T::Taskbar);
             let langs = CreatePopupMenu().unwrap_or_default();
             for (i, l) in i18n::ALL.into_iter().enumerate() {
