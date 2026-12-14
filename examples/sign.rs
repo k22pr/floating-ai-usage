@@ -1,6 +1,8 @@
 //! Release signing, run on the maintainer's PC only. The private key never goes to GitHub.
 //!   cargo run --example sign -- keygen        new key (DPAPI-protected file), prints the public key for src/update.rs
 //!   cargo run --example sign -- sign v0.5.0   downloads that release's exe, checks its .sha256, uploads the .sig
+//!   cargo run --example sign -- export        prints the private key once, to keep in a password manager
+//!   cargo run --example sign -- import        reads that text from stdin and writes a new key file (new PC / reinstall)
 //! The key file is %USERPROFILE%\.floating-ai-usage\release-signing.key, or wherever FLOATING_AI_USAGE_KEY points.
 use std::path::PathBuf;
 use std::process::Command;
@@ -62,6 +64,36 @@ fn keygen() {
     }
 }
 
+/// DPAPI only works on this Windows install, so this text is the real backup. Anyone holding it can sign updates.
+fn export() {
+    let mut private = dpapi(&std::fs::read(key_path()).expect("no key file"), false);
+    assert_eq!(private.len(), 104, "unexpected key blob");
+    println!("{}", hex(&private));
+    private.fill(0);
+}
+
+fn import() {
+    let path = key_path();
+    assert!(!path.exists(), "{} already exists; move it away first", path.display());
+    let mut text = String::new();
+    std::io::stdin().read_line(&mut text).unwrap();
+    let t = text.trim();
+    let mut private: Vec<u8> = (0..t.len()).step_by(2).filter_map(|i| u8::from_str_radix(t.get(i..i + 2)?, 16).ok()).collect();
+    text.clear();
+    // must be a P-256 private blob ("ECS2", 32-byte key) that Windows accepts
+    let ok = private.len() == 104 && private.starts_with(&[0x45, 0x43, 0x53, 0x32, 32, 0, 0, 0]) && unsafe {
+        let mut key = BCRYPT_KEY_HANDLE::default();
+        let r = BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, None, BCRYPT_ECCPRIVATE_BLOB, &mut key, &private, 0).is_ok();
+        if r { let _ = BCryptDestroyKey(key); }
+        r
+    };
+    assert!(ok, "not an exported key");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, dpapi(&private, true)).unwrap();
+    private.fill(0);
+    println!("key saved to {}", path.display());
+}
+
 fn sign(tag: &str) {
     let dir = std::env::temp_dir().join(format!("floating-ai-usage-sign-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -94,6 +126,8 @@ fn main() {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["keygen"] => keygen(),
         ["sign", tag] => sign(tag),
-        _ => eprintln!("usage: sign keygen | sign sign <tag>"),
+        ["export"] => export(),
+        ["import"] => import(),
+        _ => eprintln!("usage: sign keygen | export | import | sign <tag>"),
     }
 }
