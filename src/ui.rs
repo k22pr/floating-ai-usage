@@ -349,12 +349,8 @@ impl Gfx {
             }
         };
         let gap = if self.compact { 4.0 } else { 8.0 };
-        // % in a fixed "100%" box: trailing-aligned when floating; leading in the taskbar so it hugs its label
-        let pct = |s: &str| -> Result<IDWriteTextLayout> {
-            let (l, _) = self.text(s, Font::Body, Some(self.pct_w), H)?;
-            if self.compact { unsafe { l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?; } }
-            Ok(l)
-        };
+        // % right-aligned in a fixed "100%" box, so nothing shifts as digits come and go
+        let pct = |s: &str| -> Result<IDWriteTextLayout> { Ok(self.text(s, Font::Body, Some(self.pct_w), H)?.0) };
         let put = |b: &mut Built, x: &mut f32, s: &str, f: Font, c: D2D1_COLOR_F| -> Result<()> {
             let (l, w) = self.text(s, f, None, H)?;
             b.prims.push(Prim::Text(*x, 0.0, l, c));
@@ -403,13 +399,7 @@ impl Gfx {
                 let t = anim.get(&format!("{name}/c"), tone_f(fmt::used_tone(v)), 160.0);
                 let s = if v.is_nan() { "–".to_string() } else { format!("{}%", v.round()) };
                 b.prims.push(Prim::Text(x, 0.0, pct(&s)?, tone_color(TEXT1, t)));
-                x += if self.compact {
-                    // shortcut: room for two digits only, so MEM shifts while CPU reads 100%
-                    let w = |s: &str| self.text(s, Font::Body, None, H).map_or(0.0, |(_, w)| w);
-                    w(&s).max(w("99%")) + 6.0
-                } else {
-                    self.pct_w + 8.0
-                };
+                x += self.pct_w + if self.compact { 6.0 } else { 8.0 };
             }
             x -= if self.compact { 6.0 } else { 8.0 };
         }
