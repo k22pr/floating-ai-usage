@@ -1,4 +1,4 @@
-# ai-usage
+# floating-ai-usage
 
 Claude Code, Codex CLI, Antigravity CLI의 **남은 사용량**을 화면 위에 띄워 두는 Windows 플로팅 위젯입니다.
 5시간 한도와 주간 한도가 얼마나 남았는지, 언제 초기화되는지, 지금 속도로 쓰면 리셋 전에 바닥나는지를 한눈에 보여 줍니다.
@@ -48,7 +48,7 @@ Claude Code, Codex CLI, Antigravity CLI의 **남은 사용량**을 화면 위에
 cargo build --release
 ```
 
-결과물은 `target\release\ai-usage.exe` 하나입니다. 원하는 곳에 두고 실행하면 됩니다.
+결과물은 `target\release\floating-ai-usage.exe` 하나입니다. 원하는 곳에 두고 실행하면 됩니다.
 
 ```powershell
 cargo test
