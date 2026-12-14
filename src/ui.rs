@@ -95,6 +95,7 @@ pub struct Gfx {
     typo: IDWriteTypography,
     fonts: [IDWriteTextFormat; 4],
     pct_w: f32, // width of "100%" at 13 DIP, reserved in the one-line view
+    pub used: bool, // show % used instead of % remaining (Settings::show_used)
 }
 
 /// Per-window render target; recreated on D2DERR_RECREATE_TARGET.
@@ -142,7 +143,7 @@ impl Gfx {
             let (text, glyph) = (pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets"));
             let fmt = |fam: &HSTRING, w: i32, size: f32| dw.CreateTextFormat(fam, None, DWRITE_FONT_WEIGHT(w), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("ko-KR"));
             let fonts = [fmt(&text, 400, 12.0)?, fmt(&text, 400, 13.0)?, fmt(&text, 500, 13.0)?, fmt(&glyph, 400, 14.0)?];
-            let mut g = Gfx { d2d, dw, typo, fonts, pct_w: 0.0 };
+            let mut g = Gfx { d2d, dw, typo, fonts, pct_w: 0.0, used: false };
             g.pct_w = g.text("100%", Font::Body, None, 20.0)?.1.ceil();
             Ok(g)
         }
@@ -200,7 +201,7 @@ impl Gfx {
         let by = y - 2.0;
         b.prims.push(Prim::Fill(rect(x, by, bw, 4.0), ink(0.12), 2.0));
         let fill = if idle { ink(0.28) } else { tone_color(ink(0.86), tone) };
-        let fw = bw * (if idle { 100.0 } else { v }).clamp(0.0, 100.0) / 100.0;
+        let fw = bw * v.clamp(0.0, 100.0) / 100.0;
         if fw > 0.0 {
             b.prims.push(Prim::Fill(rect(x, by, fw.max(4.0).min(bw), 4.0), fill, 2.0));
         }
@@ -257,7 +258,8 @@ impl Gfx {
     fn row(&self, b: &mut Built, anim: &mut Anim, key: &str, y: f32, label: &str, w: &UsageWindow, now: i64) -> Result<()> {
         let idle = w.resets_at.is_none();
         let reset = fmt::fmt_reset(w.resets_at, now);
-        self.row_cells(b, anim, key, y, label, w.remaining, fmt::tone(w.remaining), Some(&reset), fmt::pace(w, now), idle, false)
+        let (v, pace) = fmt::shown(w, self.used, now);
+        self.row_cells(b, anim, key, y, label, v, fmt::tone(w.remaining), Some(&reset), pace, idle, false)
     }
 
     fn button(&self, b: &mut Built, x: f32, y: f32, glyph: &str, hit: Hit, alpha: f32) -> Result<()> {
@@ -348,9 +350,10 @@ impl Gfx {
             match fmt::tightest(p).or(p.windows.first()) {
                 Some(w) => {
                     let t = anim.get(&format!("{}/l/c", p.id), tone_f(fmt::tone(w.remaining)), 160.0);
-                    self.bar(b, anim, &format!("{}/l", p.id), x, H / 2.0, 36.0, w.remaining, t, fmt::pace(w, now), w.resets_at.is_none(), false);
+                    let (v, pace) = fmt::shown(w, self.used, now);
+                    self.bar(b, anim, &format!("{}/l", p.id), x, H / 2.0, 36.0, v, t, pace, w.resets_at.is_none(), false);
                     x += 44.0;
-                    let (l, _) = self.text(&format!("{}%", w.remaining.round()), Font::Body, Some(self.pct_w), H)?;
+                    let (l, _) = self.text(&format!("{}%", v.round()), Font::Body, Some(self.pct_w), H)?;
                     b.prims.push(Prim::Text(x, 0.0, l, tone_color(TEXT1, t)));
                     x += self.pct_w + 8.0;
                     let win = fmt::label(&UsageWindow { group: None, ..w.clone() });

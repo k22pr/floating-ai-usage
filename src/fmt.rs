@@ -16,6 +16,12 @@ pub fn fmt_reset(resets_at: Option<i64>, now: i64) -> String {
     }
 }
 
+/// Bar/number value and pace tick for the chosen mode: % remaining with time ahead, or % used with time elapsed.
+pub fn shown(w: &UsageWindow, used: bool, now: i64) -> (f32, Option<f32>) {
+    let p = pace(w, now);
+    if used { (100.0 - w.remaining, p.map(|p| 1.0 - p)) } else { (w.remaining, p) }
+}
+
 /// Pace tick position: share of the window still ahead. None for not-started or past windows.
 pub fn pace(w: &UsageWindow, now: i64) -> Option<f32> {
     let left = w.resets_at?.saturating_sub(now);
@@ -135,4 +141,10 @@ mod tests {
         assert!(ease(0.5) > 0.8); // 앞에서 빨리 움직이는 곡선
     }
     #[test] fn ago_forms() { assert_eq!(ago(NOW - 30_000, NOW), "방금"); assert_eq!(ago(NOW - 5 * M, NOW), "5분 전"); assert_eq!(ago(NOW - 2 * H, NOW), "2시간 전"); }
+    #[test] fn shown_used_or_remaining() {
+        let w = win(300, 72.0, Some(NOW + 75 * M)); // 75 of 300 minutes left
+        assert_eq!(shown(&w, false, NOW), (72.0, Some(0.25)));
+        assert_eq!(shown(&w, true, NOW), (28.0, Some(0.75))); // used: bar and tick both count from the start
+        assert_eq!(shown(&win(300, 100.0, None), true, NOW), (0.0, None));
+    }
 }

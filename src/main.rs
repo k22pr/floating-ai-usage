@@ -40,6 +40,7 @@ const ID_VIEW: usize = 3;
 const ID_LOCK: usize = 4;
 const ID_AUTO: usize = 5;
 const ID_CAPTURE: usize = 6;
+const ID_USED: usize = 7;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ID_SHOW: usize = 10; // 10..=14: claude, codex, agy, cpu, mem
 const HOTKEY_LOCK: i32 = 1;
@@ -194,7 +195,7 @@ impl App {
             None
         };
         let tip = self.vis.iter().map(|p| match fmt::tightest(p).or(p.windows.first()) {
-            Some(w) => format!("{} {}%", fmt::name(p.id, true), w.remaining.round()),
+            Some(w) => format!("{} {}%{}", fmt::name(p.id, true), fmt::shown(w, self.settings.show_used, 0).0.round(), if self.settings.show_used { " 사용" } else { "" }),
             None => format!("{} {}", fmt::name(p.id, true), fmt::err_text(p.status, true).unwrap_or("…")),
         });
         let tip = tip.collect::<Vec<_>>().join(" · ");
@@ -317,6 +318,7 @@ impl App {
             let _ = AppendMenuW(m, MF_STRING, ID_VIEW, if self.settings.view == View::List { w!("한 줄로 보기") } else { w!("목록으로 보기") });
             let _ = AppendMenuW(m, check(self.settings.locked), ID_LOCK, w!("잠금\tCtrl+Alt+U"));
             let _ = AppendMenuW(m, check(autostart()), ID_AUTO, w!("부팅 시 자동 실행"));
+            let _ = AppendMenuW(m, MF_STRING, ID_USED, if self.settings.show_used { w!("남은 양으로 보기") } else { w!("사용량으로 보기") });
             let _ = AppendMenuW(m, check(self.settings.capture_hidden), ID_CAPTURE, w!("화면 공유에서 숨기기"));
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(m, MF_STRING, ID_QUIT, w!("종료"));
@@ -333,6 +335,11 @@ impl App {
                 ID_VIEW => self.toggle_view(),
                 ID_LOCK => self.toggle_lock(),
                 ID_AUTO => set_autostart(!autostart()),
+                ID_USED => {
+                    self.settings.show_used ^= true;
+                    self.settings.save();
+                    self.gfx.used = self.settings.show_used;
+                }
                 ID_CAPTURE => {
                     self.settings.capture_hidden ^= true;
                     self.settings.save();
@@ -598,7 +605,7 @@ fn main() -> Result<()> {
             set_locked(main, true);
         }
         SetTimer(Some(main), T_MINUTE, 60_000, None);
-        with_app(|a| { a.apply_capture(); a.update_pc_timer(); a.relayout(); });
+        with_app(|a| { a.gfx.used = a.settings.show_used; a.apply_capture(); a.update_pc_timer(); a.relayout(); });
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
