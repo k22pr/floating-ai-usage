@@ -22,6 +22,11 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
+      - name: Tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        # a release whose exe reports an older version would make auto-update reinstall it forever
+        run: test "${GITHUB_REF_NAME#v}" = "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+
       - name: Test
         run: cargo test --locked
 

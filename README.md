@@ -4,7 +4,7 @@ A tiny Windows widget that keeps the **remaining usage** of Claude Code, Codex C
 5-hour and weekly limits (plus Claude's per-model weekly caps such as Fable), time until reset, and whether your current pace will run out before then.
 
 - Pure Rust + Win32 + Direct2D. No webview, no runtime
-- ~450 KB executable, ~10 MB private memory, ~0% CPU when idle
+- ~470 KB executable, ~10 MB private memory, ~0% CPU when idle
 - Floats on top without stealing focus, over a blurred Acrylic background — or sits inside the taskbar
 
 ## Screenshots
@@ -60,6 +60,7 @@ The menu also lets you:
 - Pick the language: 한국어, English, 日本語, 中文 (defaults to the Windows display language)
 - Start with Windows, and hide the widget from screen sharing and captures
 - **Show in taskbar**: puts a compact one-line view inside the taskbar, left of the tray
+- **Auto-update** (on by default): once a day it checks this repo's latest release; a newer exe is downloaded, checked against its `.sha256`, swapped in and restarted
 
 > [!NOTE]
 > Taskbar mode attaches a child window to the Windows taskbar, which is undocumented and may break with a Windows update.
@@ -81,7 +82,8 @@ Settings live in `%APPDATA%\ai-usage\settings.json`. `interval_min` sets the pol
 
 ## Security and privacy
 
-- The only network request goes to `api.anthropic.com` over HTTPS. No telemetry
+- Network requests go to `api.anthropic.com` (usage) and GitHub (`api.github.com` and its release-download hosts, for auto-update), HTTPS only. No telemetry
+- Auto-update only accepts a release exe whose SHA-256 matches the `.sha256` published with it. That guards against a broken download, not a compromised repository: the exe is not code-signed. Turn auto-update off in the menu if you'd rather update by hand
 - The Claude token is **read only**, never refreshed, so your Claude Code login is left alone. It's wiped from memory after each request and never logged or saved
 - From the profile response only the plan name is kept
 - CLIs are run by absolute path with fixed arguments, inside a Job Object so they exit with the app

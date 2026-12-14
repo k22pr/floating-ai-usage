@@ -24,12 +24,13 @@ pub struct Settings {
     pub interval_min: [u32; 3], // claude, codex, agy
     pub show: [bool; 5],        // claude, codex, agy, cpu, mem
     pub taskbar: bool,          // live inside the taskbar instead of floating
+    pub auto_update: bool,      // install new GitHub releases by itself
     pub lang: Option<String>,   // "ko" | "en" | "ja" | "zh"; None = Windows display language
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, interval_min: [15, 5, 15], show: [true; 5], taskbar: false, lang: None }
+        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, interval_min: [15, 5, 15], show: [true; 5], taskbar: false, auto_update: true, lang: None }
     }
 }
 
@@ -65,6 +66,7 @@ impl Settings {
         take(&o, "show_used", &mut s.show_used);
         take(&o, "lang", &mut s.lang);
         take(&o, "taskbar", &mut s.taskbar);
+        take(&o, "auto_update", &mut s.auto_update);
         s
     }
 

@@ -5,6 +5,9 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 const BODY_MAX: usize = 1024 * 1024;
 
+/// A response: status, body, Retry-After seconds (when sent as a number), Location (on redirects).
+pub type Resp = (u16, Vec<u8>, Option<u64>, Option<String>);
+
 /// Closes a WinHTTP handle on drop.
 struct H(*mut c_void);
 impl Drop for H {
@@ -24,14 +27,19 @@ fn opt(h: &H, option: u32, v: u32) -> windows::core::Result<()> {
 pub fn get(host: &str, path: &str, headers: &mut String) -> Result<(u16, Vec<u8>, Option<u64>), Status> {
     let mut wide: Vec<u16> = Vec::with_capacity(headers.len()); // exact for ASCII headers: no realloc copies
     wide.extend(headers.encode_utf16());
-    let r = request(host, path, &wide);
+    let r = request(host, path, &wide, BODY_MAX).map(|(c, b, ra, _)| (c, b, ra));
     wipe(&mut wide);
     wipe(unsafe { headers.as_bytes_mut() });
     headers.clear();
     r.map_err(|_| Status::Error)
 }
 
-fn request(host: &str, path: &str, headers: &[u16]) -> windows::core::Result<(u16, Vec<u8>, Option<u64>)> {
+/// Same rules, no secrets in the headers (the updater): bigger body cap, and redirects are returned, not followed.
+pub fn get_public(host: &str, path: &str, headers: &str, max: usize) -> windows::core::Result<Resp> {
+    request(host, path, &headers.encode_utf16().collect::<Vec<_>>(), max)
+}
+
+fn request(host: &str, path: &str, headers: &[u16], max: usize) -> windows::core::Result<Resp> {
     unsafe {
         let fail = || windows::core::Error::from_thread();
         // No agent string: the caller's headers carry User-Agent.
@@ -56,6 +64,10 @@ fn request(host: &str, path: &str, headers: &[u16]) -> windows::core::Result<(u1
         let (mut ra, mut len) = (0u32, 4u32); // an HTTP-date Retry-After fails the number query → None
         let retry_after = WinHttpQueryHeaders(r.0, WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(),
             Some(&mut ra as *mut u32 as _), &mut len, std::ptr::null_mut()).ok().map(|_| u64::from(ra));
+        let mut loc = [0u16; 2048];
+        let mut len = (loc.len() * 2) as u32;
+        let location = WinHttpQueryHeaders(r.0, WINHTTP_QUERY_LOCATION, PCWSTR::null(), Some(loc.as_mut_ptr() as _), &mut len, std::ptr::null_mut())
+            .ok().map(|_| String::from_utf16_lossy(&loc[..len as usize / 2]));
         let mut body = Vec::new();
         let mut chunk = [0u8; 16 * 1024];
         loop {
@@ -63,8 +75,8 @@ fn request(host: &str, path: &str, headers: &[u16]) -> windows::core::Result<(u1
             WinHttpReadData(r.0, chunk.as_mut_ptr() as _, chunk.len() as u32, &mut n)?;
             if n == 0 { break; }
             body.extend_from_slice(&chunk[..n as usize]);
-            if body.len() > BODY_MAX { return Err(windows::core::Error::empty()); }
+            if body.len() > max { return Err(windows::core::Error::empty()); }
         }
-        Ok((code as u16, body, retry_after))
+        Ok((code as u16, body, retry_after, location))
     }
 }

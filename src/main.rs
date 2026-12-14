@@ -10,6 +10,7 @@ mod proc;
 mod state;
 mod sys;
 mod ui;
+mod update;
 
 use i18n::{Lang, T, t};
 use model::{ProviderUsage, Status};
@@ -37,6 +38,7 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_APP_DATA: u32 = WM_APP + 2;
 const WM_APP_SHOW: u32 = WM_APP + 3;
 const WM_APP_PAINT: u32 = WM_APP + 4; // the taskbar bar is layered: no WM_PAINT, so repaints are posted
+const WM_APP_UPDATE: u32 = WM_APP + 5; // a newer, verified exe is staged: swap and restart
 const ID_QUIT: usize = 1;
 const ID_REFRESH: usize = 2;
 const ID_VIEW: usize = 3;
@@ -45,6 +47,7 @@ const ID_AUTO: usize = 5;
 const ID_CAPTURE: usize = 6;
 const ID_USED: usize = 7;
 const ID_TASKBAR: usize = 8;
+const ID_UPDATE: usize = 9;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ID_SHOW: usize = 10; // 10..=14: claude, codex, agy, cpu, mem
 const ID_LANG: usize = 20; // 20..=23: i18n::ALL
@@ -409,6 +412,7 @@ impl App {
             item(MF_STRING, ID_USED, if self.settings.show_used { T::ToRemaining } else { T::ToUsed });
             item(check(self.settings.capture_hidden) | off, ID_CAPTURE, T::HideCapture);
             item(check(self.bar.is_some()), ID_TASKBAR, T::Taskbar);
+            item(check(self.settings.auto_update), ID_UPDATE, T::AutoUpdate);
             let langs = CreatePopupMenu().unwrap_or_default();
             for (i, l) in i18n::ALL.into_iter().enumerate() {
                 let _ = AppendMenuW(langs, check(l == i18n::get()), ID_LANG + i, &HSTRING::from(l.native()));
@@ -429,6 +433,11 @@ impl App {
                 ID_VIEW => self.toggle_view(),
                 ID_LOCK => self.toggle_lock(),
                 ID_AUTO => set_autostart(!autostart()),
+                ID_UPDATE => {
+                    self.settings.auto_update = !self.settings.auto_update;
+                    update::ENABLED.store(self.settings.auto_update, Ordering::Relaxed);
+                    self.settings.save();
+                }
                 ID_TASKBAR => {
                     self.set_taskbar(self.bar.is_none());
                     self.settings.save();
@@ -585,6 +594,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             // DWM draws system backdrops only on active frames; claim "active" forever so Acrylic stays on.
             WM_NCACTIVATE => DefWindowProcW(hwnd, msg, WPARAM(1), lp),
+            WM_APP_UPDATE => {
+                // swap in the staged exe and start it; it waits for this copy's single-instance mutex to go
+                if update::ENABLED.load(Ordering::Relaxed)
+                    && let Some(exe) = update::swap()
+                    && std::process::Command::new(exe).arg("--after-update").spawn().is_ok()
+                {
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
             WM_APP_PAINT => {
                 with_app(|a| a.paint(hwnd));
                 LRESULT(0)
@@ -698,13 +717,26 @@ fn main() -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // single instance: wake the running copy and leave (its handle lives until process exit)
-        let _mutex = CreateMutexW(None, false, w!("Local\\ai-usage"))?;
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        // started by the updater: the old copy is still exiting, so wait (≤ 10 s) for its mutex instead of leaving
+        let after_update = std::env::args().any(|a| a == "--after-update");
+        let mut waits = 0;
+        let _mutex = loop {
+            let m = CreateMutexW(None, false, w!("Local\\ai-usage"))?;
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                break m;
+            }
+            if after_update && waits < 50 {
+                let _ = CloseHandle(m);
+                waits += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            }
             if let Ok(h) = FindWindowW(w!("ai-usage"), None) {
                 let _ = PostMessageW(Some(h), WM_APP_SHOW, WPARAM(0), LPARAM(0));
             }
             return Ok(());
-        }
+        };
+        update::cleanup();
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
@@ -726,6 +758,7 @@ fn main() -> Result<()> {
         let (x, y) = settings.pos.unwrap_or((0, 0)); // (0, 0): primary monitor, for the top-right anchor
         let _ = SetWindowPos(main, None, x, y, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
         let (locked, in_taskbar) = (settings.locked, settings.taskbar);
+        update::ENABLED.store(settings.auto_update, Ordering::Relaxed);
         APP.with(|a| -> Result<()> {
             *a.borrow_mut() = Some(App {
                 gfx: Gfx::new()?, main, detail, surf: Surface::default(), surf_detail: Surface::default(), bar: None, surf_bar: ui::Layered::default(), anim: Anim::default(),
@@ -739,6 +772,9 @@ fn main() -> Result<()> {
         let _ = SHARED.set(shared.clone());
         state::start(shared, settings, move || {
             let _ = PostMessageW(Some(HWND(hmain as _)), WM_APP_DATA, WPARAM(0), LPARAM(0));
+        });
+        update::start(move || {
+            let _ = PostMessageW(Some(HWND(hmain as _)), WM_APP_UPDATE, WPARAM(0), LPARAM(0));
         });
         tray(main, NIM_ADD, t(T::AppName));
         let _ = RegisterHotKey(Some(main), HOTKEY_LOCK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'U'));
