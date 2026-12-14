@@ -134,3 +134,7 @@ src/
 
 Claude, Codex, Antigravity의 이름과 아이콘은 각각 Anthropic, OpenAI, Google의 상표입니다. 이 프로젝트는 이들 회사와 관계가 없는 비공식 도구입니다.
 아이콘 원본은 [@lobehub/icons](https://github.com/lobehub/lobe-icons)(MIT)에서 가져왔습니다.
+
+## 라이선스
+
+[MIT](LICENSE)
