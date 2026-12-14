@@ -113,7 +113,8 @@ fn create_window(ex_style: WINDOW_EX_STYLE) -> Result<HWND> {
         let hinst = GetModuleHandleW(None)?;
         let hwnd = CreateWindowExW(
             ex_style | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            w!("ai-usage"), w!("AI usage"), WS_POPUP, 0, 0, 1, 1, None, None, Some(hinst.into()), None)?;
+            // created off screen: DWM draws a never-shown window's rounded frame (a small ring) where it sits
+            w!("ai-usage"), w!("AI usage"), WS_POPUP, -32000, -32000, 1, 1, None, None, Some(hinst.into()), None)?;
         DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 })?;
         let set = |attr: DWMWINDOWATTRIBUTE, v: u32| {
             let _ = DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4);
@@ -277,10 +278,14 @@ impl App {
             self.gfx.compact = self.bar.is_some();
             self.settings.taskbar = on; // the choice, not the result: startup / TaskbarCreated retry if Explorer wasn't ready
             if self.bar.is_some() {
-                let _ = ShowWindow(self.main, SW_HIDE);
+                // park the hidden widget off screen: DWM kept drawing its rounded frame's shadow where it sat
+                let _ = SetWindowPos(self.main, None, -32000, -32000, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
                 let _ = KillTimer(Some(self.main), T_ANIM);
                 SetTimer(Some(self.main), T_BAR, 2000, None);
             } else {
+                // back from the parking spot to the saved place (or top-right) before relayout sizes it
+                let (x, y) = self.settings.pos.unwrap_or((0, 0));
+                let _ = SetWindowPos(self.main, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 let _ = ShowWindow(self.main, SW_SHOWNOACTIVATE);
             }
         }
@@ -718,9 +723,8 @@ fn main() -> Result<()> {
         let on_screen = |&(x, y): &(i32, i32)| !MonitorFromRect(&RECT { left: x, top: y, right: x + 40, bottom: y + 40 }, MONITOR_DEFAULTTONULL).is_invalid();
         let mut settings = settings;
         settings.pos = settings.pos.filter(on_screen); // off-screen → None → relayout anchors top-right of the primary monitor
-        if let Some((x, y)) = settings.pos {
-            let _ = SetWindowPos(main, None, x, y, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+        let (x, y) = settings.pos.unwrap_or((0, 0)); // (0, 0): primary monitor, for the top-right anchor
+        let _ = SetWindowPos(main, None, x, y, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
         let (locked, in_taskbar) = (settings.locked, settings.taskbar);
         APP.with(|a| -> Result<()> {
             *a.borrow_mut() = Some(App {
