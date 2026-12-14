@@ -371,21 +371,22 @@ impl Gfx {
                 put(b, &mut x, fmt::name(p.id, true), Font::Small, TEXT2)?;
                 x += 8.0;
             }
-            match fmt::tightest(p).or(p.windows.first()) {
-                Some(w) => {
-                    let t = anim.get(&format!("{}/l/c", p.id), tone_f(fmt::tone(w.remaining)), 160.0);
+            let ws = fmt::main_pair(p);
+            if ws.is_empty() {
+                put(b, &mut x, fmt::err_text(p.status, true).unwrap_or("…"), Font::Small, TEXT2)?;
+            } else {
+                // 5h on top, weekly below; a single window sits in the middle
+                for (k, w) in ws.iter().enumerate() {
+                    let cy = if ws.len() == 1 { H / 2.0 } else { [11.0, 25.0][k] };
+                    let t = anim.get(&format!("{}/l{k}/c", p.id), tone_f(fmt::tone(w.remaining)), 160.0);
                     let (v, pace) = fmt::shown(w, self.used, now);
-                    self.bar(b, anim, &format!("{}/l", p.id), x, H / 2.0, 36.0, v, t, pace, w.resets_at.is_none(), false);
-                    x += 36.0 + gap;
-                    let l = pct(&format!("{}%", v.round()))?;
-                    b.prims.push(Prim::Text(x, 0.0, l, tone_color(TEXT1, t)));
-                    x += self.pct_w;
-                    if !self.compact {
-                        x += 8.0;
-                        put(b, &mut x, &fmt::label(&UsageWindow { group: None, ..w.clone() }), Font::Small, TEXT3)?;
-                    }
+                    self.bar(b, anim, &format!("{}/l{k}", p.id), x, cy, 36.0, v, t, pace, w.resets_at.is_none(), false);
+                    let s = format!("{}%", v.round());
+                    let l = if ws.len() == 1 { pct(&s)? } else { self.text(&s, Font::Small, Some(self.pct_w), 14.0)?.0 };
+                    let ty = if ws.len() == 1 { 0.0 } else { cy - 7.0 };
+                    b.prims.push(Prim::Text(x + 36.0 + gap, ty, l, tone_color(TEXT1, t)));
                 }
-                None => put(b, &mut x, fmt::err_text(p.status, true).unwrap_or("…"), Font::Small, TEXT2)?,
+                x += 36.0 + gap + self.pct_w;
             }
             b.hits.push((rect(start - pad, 0.0, x - start + 2.0 * pad, H), Hit::Seg(i)));
         }

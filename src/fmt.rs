@@ -64,8 +64,20 @@ pub fn label(w: &UsageWindow) -> String {
 }
 
 /// The window the one-line view shows: lowest remaining among started windows.
-pub fn tightest(p: &ProviderUsage) -> Option<&UsageWindow> {
-    p.windows.iter().filter(|w| w.resets_at.is_some()).min_by(|a, b| a.remaining.total_cmp(&b.remaining))
+/// The agent's main pool as (shortest, longest) window — 5h over weekly. Ungrouped windows first (Claude, Codex),
+/// else agy's Gemini pool, else the first group; model-scoped extras (Fable, other models) stay in the detail view.
+pub fn main_pair(p: &ProviderUsage) -> Vec<&UsageWindow> {
+    let pool = if p.windows.iter().any(|w| w.group.is_none()) {
+        None
+    } else {
+        p.windows.iter().find(|w| w.group.as_deref() == Some("Gemini")).or(p.windows.first()).and_then(|w| w.group.as_deref())
+    };
+    let mut v: Vec<_> = p.windows.iter().filter(|w| w.group.as_deref() == pool).collect();
+    v.sort_by_key(|w| w.minutes);
+    match v.len() {
+        0 | 1 => v,
+        n => vec![v[0], v[n - 1]],
+    }
 }
 
 pub fn err_text(s: Status, short: bool) -> Option<&'static str> {
@@ -138,9 +150,18 @@ use crate::model::{ProviderUsage, Status, UsageWindow};
         assert_eq!(label(&win(10080, 1.0, None)), "주간");
         assert_eq!(label(&UsageWindow { group: Some("Gemini".into()), ..win(10080, 1.0, None) }), "Gemini 주간");
     }
-    #[test] fn tightest_skips_not_started() {
-        let p = ProviderUsage { id: "agy", plan: None, status: Status::Ok, fetched_at: None, windows: vec![win(300, 1.0, None), win(300, 19.0, Some(1)), win(10080, 88.0, Some(1))] };
-        assert_eq!(tightest(&p).unwrap().remaining, 19.0);
+    #[test] fn main_pair_short_then_long() {
+        let g = |n: &str, m, r| UsageWindow { group: Some(n.into()), ..win(m, r, Some(NOW)) };
+        let mut p = ProviderUsage::new("claude", Status::Ok);
+        p.windows = vec![win(10080, 59.0, Some(NOW)), win(300, 93.0, Some(NOW)), g("Fable", 10080, 100.0)];
+        assert_eq!(main_pair(&p).iter().map(|w| (w.minutes, w.remaining)).collect::<Vec<_>>(), [(300, 93.0), (10080, 59.0)]);
+        // agy: the Gemini pool, never "Claude and GPT models"
+        p.windows = vec![g("Claude and GPT models", 300, 1.0), g("Claude and GPT models", 10080, 2.0), g("Gemini", 300, 88.0), g("Gemini", 10080, 77.0)];
+        assert_eq!(main_pair(&p).iter().map(|w| w.remaining).collect::<Vec<_>>(), [88.0, 77.0]);
+        p.windows = vec![g("New Pool", 1440, 50.0)];                      // one window → one gauge
+        assert_eq!(main_pair(&p).len(), 1);
+        p.windows.clear();
+        assert!(main_pair(&p).is_empty());
     }
     #[test] fn err_texts() { assert_eq!(err_text(Status::TokenExpired, true), Some("토큰 만료")); assert_eq!(err_text(Status::Ok, false), None); }
     #[test] fn ease_ends_and_monotonic() {

@@ -15,7 +15,7 @@ A tiny Windows widget that keeps the **remaining usage** of Claude Code, Codex C
 |---|---|
 | ![List view](screenshots/list.png) | ![Menu](screenshots/menu.png) |
 
-One-line view. Hover a segment to see that agent's details.
+One-line view: each agent shows its 5-hour gauge on top and its weekly gauge below (Gemini for Antigravity). Hover a segment to see all its limits.
 
 ![One-line view with details](screenshots/line-detail.png)
 

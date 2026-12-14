@@ -4,10 +4,11 @@ use serde_json::Value;
 
 /// Parse `/api/oauth/usage`. Values are utilization, so remaining = 100 - utilization (spec 5.2 Claude 4).
 pub fn parse(body: &str, now_ms: i64) -> Result<Vec<UsageWindow>, Status> {
+    static NULL: Value = Value::Null;
     let v: Value = serde_json::from_str(body).map_err(|_| Status::Unexpected)?;
     let limit = |kind: &str| {
         v["limits"].as_array()?.iter()
-            .find(|l| l["kind"] == kind && !(l["percent"].as_f64() == Some(0.0) && l["resets_at"].is_null()))
+            .find(|l| l["kind"] == kind)
             .map(|l| (l["percent"].as_f64(), &l["resets_at"]))
     };
     let mut out = Vec::new();
@@ -15,7 +16,12 @@ pub fn parse(body: &str, now_ms: i64) -> Result<Vec<UsageWindow>, Status> {
         let w = &v[key];
         let (used, reset) = match w["utilization"].as_f64() {
             Some(u) => (Some(u), &w["resets_at"]),
-            None => match limit(kind) { Some(l) => l, None => continue },
+            None => match limit(kind) {
+                Some(l) => l,
+                // an idle session comes back as `"five_hour": null` with no limits entry: a 5h window not started yet
+                None if key == "five_hour" && v.get(key).is_some() => (Some(0.0), &NULL),
+                None => continue,
+            },
         };
         let remaining = used.and_then(|u| pct(100.0 - u)).ok_or(Status::Unexpected)?;
         let resets_at = reset.as_str().and_then(iso_ms).and_then(|ms| sane_reset(ms, now_ms));
@@ -155,7 +161,13 @@ mod tests {
     }
     #[test] fn limits_fallback_and_placeholder() {
         let w = parse(r#"{"five_hour":null,"limits":[{"kind":"session","percent":0,"resets_at":null},{"kind":"weekly_all","percent":90,"resets_at":"2026-12-17T08:00:00Z"}]}"#, NOW).unwrap();
-        assert_eq!(w.len(), 1); assert_eq!((w[0].minutes, w[0].remaining), (10080, 10.0));
+        // an idle session (0 %, no reset) is a 5h window that hasn't started, like agy's
+        assert_eq!(w.iter().map(|w| (w.minutes, w.remaining, w.resets_at.is_some())).collect::<Vec<_>>(), [(300, 100.0, false), (10080, 10.0, true)]);
+    }
+    #[test] fn idle_session_is_not_started() {
+        let w = parse(r#"{"five_hour":null,"seven_day":{"utilization":10,"resets_at":"2026-12-17T08:00:00Z"}}"#, NOW).unwrap();
+        assert_eq!(w.iter().map(|w| (w.minutes, w.remaining, w.resets_at.is_some())).collect::<Vec<_>>(), [(300, 100.0, false), (10080, 90.0, true)]);
+        assert_eq!(parse(r#"{"seven_day":{"utilization":10}}"#, NOW).unwrap().len(), 1); // no five_hour key: nothing invented
     }
     #[test] fn weekly_scoped_model_limits() {
         // shape seen on current accounts: the per-model weekly cap (Fable) exists only in limits[]

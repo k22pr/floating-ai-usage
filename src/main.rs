@@ -211,7 +211,7 @@ impl App {
         } else {
             None
         };
-        let tip = self.vis.iter().map(|p| match fmt::tightest(p).or(p.windows.first()) {
+        let tip = self.vis.iter().map(|p| match fmt::main_pair(p).into_iter().min_by(|a, b| a.remaining.total_cmp(&b.remaining)) {
             Some(w) => format!("{} {}%{}", fmt::name(p.id, true), fmt::shown(w, self.settings.show_used, 0).0.round(), if self.settings.show_used { t(T::UsedSuffix) } else { "" }),
             None => format!("{} {}", fmt::name(p.id, true), fmt::err_text(p.status, true).unwrap_or("…")),
         });
