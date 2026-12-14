@@ -1,7 +1,7 @@
 # floating-ai-usage
 
 A tiny Windows widget that keeps the **remaining usage** of Claude Code, Codex CLI and Antigravity CLI on screen —
-5-hour and weekly limits, time until reset, and whether your current pace will run out before then.
+5-hour and weekly limits (plus Claude's per-model weekly caps such as Fable), time until reset, and whether your current pace will run out before then.
 
 - Pure Rust + Win32 + Direct2D. No webview, no runtime
 - ~450 KB executable, ~10 MB private memory, ~0% CPU when idle

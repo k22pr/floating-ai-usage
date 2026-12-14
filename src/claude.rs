@@ -21,6 +21,13 @@ pub fn parse(body: &str, now_ms: i64) -> Result<Vec<UsageWindow>, Status> {
         let resets_at = reset.as_str().and_then(iso_ms).and_then(|ms| sane_reset(ms, now_ms));
         out.push(UsageWindow { group: None, minutes, remaining, resets_at });
     }
+    // per-model weekly caps (e.g. Fable) live only in limits[] as weekly_scoped, named by the model
+    for l in v["limits"].as_array().into_iter().flatten().filter(|l| l["kind"] == "weekly_scoped") {
+        let Some(name) = l["scope"]["model"]["display_name"].as_str().map(cap).filter(|n| !n.is_empty()) else { continue };
+        let Some(remaining) = l["percent"].as_f64().and_then(|u| pct(100.0 - u)) else { continue };
+        let resets_at = l["resets_at"].as_str().and_then(iso_ms).and_then(|ms| sane_reset(ms, now_ms));
+        out.push(UsageWindow { group: Some(name), minutes: 10080, remaining, resets_at });
+    }
     if out.is_empty() { Err(Status::Unexpected) } else { Ok(out) }
 }
 
@@ -149,6 +156,18 @@ mod tests {
     #[test] fn limits_fallback_and_placeholder() {
         let w = parse(r#"{"five_hour":null,"limits":[{"kind":"session","percent":0,"resets_at":null},{"kind":"weekly_all","percent":90,"resets_at":"2026-12-17T08:00:00Z"}]}"#, NOW).unwrap();
         assert_eq!(w.len(), 1); assert_eq!((w[0].minutes, w[0].remaining), (10080, 10.0));
+    }
+    #[test] fn weekly_scoped_model_limits() {
+        // shape seen on current accounts: the per-model weekly cap (Fable) exists only in limits[]
+        let w = parse(r#"{"five_hour":{"utilization":9,"resets_at":"2026-12-14T08:00:00Z"},"seven_day":{"utilization":7,"resets_at":"2026-12-17T08:00:00Z"},
+            "limits":[{"kind":"weekly_all","percent":7,"resets_at":"2026-12-17T08:00:00Z","scope":null},
+                      {"kind":"weekly_scoped","percent":12,"resets_at":"2026-12-17T08:00:00Z","scope":{"model":{"id":null,"display_name":"Fable"}}},
+                      {"kind":"weekly_scoped","percent":3,"resets_at":null,"scope":{"model":{"display_name":"Opus\u202e"}}},
+                      {"kind":"weekly_scoped","percent":50,"scope":null}]}"#, NOW).unwrap();
+        assert_eq!(w.len(), 4);
+        assert_eq!((w[2].group.as_deref(), w[2].minutes, w[2].remaining), (Some("Fable"), 10080, 88.0));
+        assert!(w[2].resets_at.is_some());
+        assert_eq!((w[3].group.as_deref(), w[3].remaining, w[3].resets_at), (Some("Opus"), 97.0, None)); // not started; control chars cleaned
     }
     #[test] fn garbage_is_unexpected() { assert_eq!(parse("{}", NOW), Err(Status::Unexpected)); assert_eq!(parse("<html>", NOW), Err(Status::Unexpected)); }
     #[test] fn out_of_range_clamped() { assert_eq!(parse(r#"{"five_hour":{"utilization":130}}"#, NOW).unwrap()[0].remaining, 0.0); }

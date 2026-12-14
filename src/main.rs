@@ -234,6 +234,12 @@ impl App {
         self.bar.unwrap_or(self.main)
     }
 
+    /// Hover only shows the toggle button on the floating widget. The bar draws nothing for it, and
+    /// repainting it (UpdateLayeredWindow) under the cursor fires WM_MOUSELEAVE, which hid the detail again.
+    fn repaint_hover(&self) {
+        if self.bar.is_none() { self.invalidate() }
+    }
+
     fn invalidate(&self) {
         unsafe {
             match self.bar {
@@ -470,7 +476,7 @@ impl App {
             self.hover = true;
             let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             unsafe { let _ = TrackMouseEvent(&mut t); }
-            self.invalidate();
+            self.repaint_hover();
         }
         let seg = match self.built.as_ref().map(|b| b.hit(x, y)) { Some(Hit::Seg(i)) => Some(i), _ => None };
         if seg != self.seg {
@@ -591,7 +597,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with_app(|a| {
                     a.hover = false;
                     a.hide_detail();
-                    a.invalidate();
+                    a.repaint_hover();
                 });
                 LRESULT(0)
             }
