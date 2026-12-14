@@ -23,11 +23,12 @@ pub struct Settings {
     pub show_used: bool,        // % used instead of % remaining
     pub interval_min: [u32; 3], // claude, codex, agy
     pub show: [bool; 5],        // claude, codex, agy, cpu, mem
+    pub lang: Option<String>,   // "ko" | "en" | "ja" | "zh"; None = Windows display language
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, interval_min: [15, 5, 15], show: [true; 5] }
+        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, interval_min: [15, 5, 15], show: [true; 5], lang: None }
     }
 }
 
@@ -61,6 +62,7 @@ impl Settings {
         take(&o, "interval_min", &mut s.interval_min);
         take(&o, "show", &mut s.show);
         take(&o, "show_used", &mut s.show_used);
+        take(&o, "lang", &mut s.lang);
         s
     }
 
@@ -346,5 +348,9 @@ mod tests {
     #[test] fn show_used_saved() {
         assert!(!Settings::default().show_used); // remaining is the default
         assert!(Settings::parse(br#"{"show_used":true}"#).show_used);
+    }
+    #[test] fn lang_saved() {
+        assert_eq!(Settings::default().lang, None); // follow Windows
+        assert_eq!(Settings::parse(br#"{"lang":"ja"}"#).lang.as_deref(), Some("ja"));
     }
 }

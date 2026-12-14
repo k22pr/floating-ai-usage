@@ -4,12 +4,14 @@ mod claude;
 mod codex;
 mod fmt;
 mod http;
+mod i18n;
 mod model;
 mod proc;
 mod state;
 mod sys;
 mod ui;
 
+use i18n::{Lang, T, t};
 use model::{ProviderUsage, Status};
 use state::{Settings, Shared, View};
 use std::cell::RefCell;
@@ -43,6 +45,7 @@ const ID_CAPTURE: usize = 6;
 const ID_USED: usize = 7;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ID_SHOW: usize = 10; // 10..=14: claude, codex, agy, cpu, mem
+const ID_LANG: usize = 20; // 20..=23: i18n::ALL
 const HOTKEY_LOCK: i32 = 1;
 const T_MINUTE: usize = 1;
 const T_PC: usize = 2;
@@ -188,18 +191,18 @@ impl App {
         let ps = self.shared.snapshot();
         self.vis = state::visible(&ps, &self.settings.show).into_iter().cloned().collect();
         self.note = if ps.iter().all(|p| p.status == Status::NotInstalled) {
-            Some("설치된 에이전트가 없어요")
+            Some(t(T::NoAgents))
         } else if self.vis.is_empty() && !self.pc_on() {
-            Some("표시할 항목이 없어요. 오른쪽 클릭으로 켜세요")
+            Some(t(T::NothingShown))
         } else {
             None
         };
         let tip = self.vis.iter().map(|p| match fmt::tightest(p).or(p.windows.first()) {
-            Some(w) => format!("{} {}%{}", fmt::name(p.id, true), fmt::shown(w, self.settings.show_used, 0).0.round(), if self.settings.show_used { " 사용" } else { "" }),
+            Some(w) => format!("{} {}%{}", fmt::name(p.id, true), fmt::shown(w, self.settings.show_used, 0).0.round(), if self.settings.show_used { t(T::UsedSuffix) } else { "" }),
             None => format!("{} {}", fmt::name(p.id, true), fmt::err_text(p.status, true).unwrap_or("…")),
         });
         let tip = tip.collect::<Vec<_>>().join(" · ");
-        tray(self.main, NIM_MODIFY, if tip.is_empty() { "AI 사용량" } else { &tip });
+        tray(self.main, NIM_MODIFY, if tip.is_empty() { t(T::AppName) } else { &tip });
         let kind = Kind::Main { view: self.settings.view, ps: &self.vis, pc: self.pc(), note: self.note };
         let Ok(b) = self.gfx.build(&kind, model::now_ms(), self.hover, None) else { return };
         let s = scale(self.main);
@@ -303,9 +306,10 @@ impl App {
     fn menu(&mut self, hwnd: HWND) {
         unsafe {
             let m = CreatePopupMenu().unwrap_or_default();
-            let names = ["Claude", "Codex", "Antigravity", "CPU", "메모리"];
+            let names = ["Claude", "Codex", "Antigravity", "CPU", t(T::Memory)];
             let ps = self.shared.snapshot();
-            let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w!("표시 항목"));
+            let item = |f, id, k: T| { let _ = AppendMenuW(m, f, id, &HSTRING::from(t(k))); };
+            item(MF_STRING | MF_GRAYED, 0, T::MenuShow);
             for (i, n) in names.iter().enumerate() {
                 let mut f = MF_STRING;
                 if self.settings.show[i] { f |= MF_CHECKED; }
@@ -314,14 +318,19 @@ impl App {
             }
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
             let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(m, MF_STRING, ID_REFRESH, w!("새로고침"));
-            let _ = AppendMenuW(m, MF_STRING, ID_VIEW, if self.settings.view == View::List { w!("한 줄로 보기") } else { w!("목록으로 보기") });
-            let _ = AppendMenuW(m, check(self.settings.locked), ID_LOCK, w!("잠금\tCtrl+Alt+U"));
-            let _ = AppendMenuW(m, check(autostart()), ID_AUTO, w!("부팅 시 자동 실행"));
-            let _ = AppendMenuW(m, MF_STRING, ID_USED, if self.settings.show_used { w!("남은 양으로 보기") } else { w!("사용량으로 보기") });
-            let _ = AppendMenuW(m, check(self.settings.capture_hidden), ID_CAPTURE, w!("화면 공유에서 숨기기"));
+            item(MF_STRING, ID_REFRESH, T::Refresh);
+            item(MF_STRING, ID_VIEW, if self.settings.view == View::List { T::ToLine } else { T::ToList });
+            item(check(self.settings.locked), ID_LOCK, T::Lock);
+            item(check(autostart()), ID_AUTO, T::Autostart);
+            item(MF_STRING, ID_USED, if self.settings.show_used { T::ToRemaining } else { T::ToUsed });
+            item(check(self.settings.capture_hidden), ID_CAPTURE, T::HideCapture);
+            let langs = CreatePopupMenu().unwrap_or_default();
+            for (i, l) in i18n::ALL.into_iter().enumerate() {
+                let _ = AppendMenuW(langs, check(l == i18n::get()), ID_LANG + i, &HSTRING::from(l.native()));
+            }
+            item(MF_POPUP, langs.0 as usize, T::Language); // the parent menu owns and destroys the submenu
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(m, MF_STRING, ID_QUIT, w!("종료"));
+            item(MF_STRING, ID_QUIT, T::Quit);
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let _ = SetForegroundWindow(hwnd); // lets the menu close on an outside click
@@ -344,6 +353,13 @@ impl App {
                     self.settings.capture_hidden ^= true;
                     self.settings.save();
                     self.apply_capture();
+                }
+                c if (ID_LANG..ID_LANG + 4).contains(&c) => {
+                    let l = i18n::ALL[c - ID_LANG];
+                    i18n::set(l);
+                    self.settings.lang = Some(l.code().into());
+                    self.settings.save();
+                    let _ = self.gfx.relocale();
                 }
                 c if (ID_SHOW..ID_SHOW + 5).contains(&c) => {
                     self.settings.show[c - ID_SHOW] ^= true;
@@ -537,7 +553,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) && is_main(hwnd) => {
-                tray(hwnd, NIM_ADD, "AI 사용량");
+                tray(hwnd, NIM_ADD, t(T::AppName));
                 with_app(App::relayout);
                 LRESULT(0)
             }
@@ -573,6 +589,7 @@ fn main() -> Result<()> {
         };
         RegisterClassW(&wc);
         let settings = Settings::load();
+        i18n::set(settings.lang.as_deref().and_then(Lang::from_code).unwrap_or_else(Lang::system));
         let shared = Shared::new(settings.show);
         let main = create_window(WINDOW_EX_STYLE(0))?;
         let detail = create_window(WINDOW_EX_STYLE(0))?;
@@ -598,7 +615,7 @@ fn main() -> Result<()> {
         state::start(shared, settings, move || {
             let _ = PostMessageW(Some(HWND(hmain as _)), WM_APP_DATA, WPARAM(0), LPARAM(0));
         });
-        tray(main, NIM_ADD, "AI 사용량");
+        tray(main, NIM_ADD, t(T::AppName));
         let _ = RegisterHotKey(Some(main), HOTKEY_LOCK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'U'));
         let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
         if locked {

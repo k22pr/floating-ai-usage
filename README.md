@@ -60,6 +60,7 @@ cargo test
 
 - **표시 항목**: Claude · Codex · Antigravity · CPU · 메모리를 각각 켜고 끄기. 끈 에이전트는 수집도 하지 않습니다
 - 사용량으로 보기 / 남은 양으로 보기
+- 언어: 한국어 · English · 日本語 · 中文 (처음에는 Windows 표시 언어를 따르고, 그 밖의 언어면 영어)
 - 부팅 시 자동 실행 (`HKCU\...\Run`에 등록)
 - 화면 공유에서 숨기기 (화면 녹화·공유·캡처에 위젯이 찍히지 않음)
 
@@ -73,7 +74,8 @@ cargo test
   "capture_hidden": false,
   "show_used": false,
   "interval_min": [15, 5, 15],
-  "show": [true, true, true, true, true]
+  "show": [true, true, true, true, true],
+  "lang": "ko"
 }
 ```
 
@@ -119,6 +121,7 @@ src/
   model.rs   데이터 모델, 시간·문자열 처리
   fmt.rs     표시 문자열, 색 단계, 애니메이션 곡선
   sys.rs     PC CPU·메모리
+  i18n.rs    화면 문구 (한국어·영어·일본어·중국어)
 ```
 
 의존성은 `windows`(+ 같은 저장소의 `windows-numerics`), `serde`, `serde_json`뿐입니다.

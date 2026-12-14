@@ -15,7 +15,6 @@ pub fn parse(stdout: &str, now_ms: i64) -> Result<Vec<UsageWindow>, Status> {
     for g in groups {
         let name = match g["name"].as_str().unwrap_or("") {
             "Gemini Models" => "Gemini".to_string(),
-            "Claude and GPT models" => "외부 모델".to_string(),
             n => clean(n),
         };
         let mut ws: Vec<UsageWindow> = g["buckets"].as_array().into_iter().flatten().filter_map(|b| {
@@ -56,7 +55,7 @@ mod tests {
          { "id": "3p-5h", "window": "5h", "remaining_fraction": 1 } ] } ] } } }"#;
     #[test] fn groups_and_windows() {
         let got: Vec<_> = parse(SAMPLE, NOW).unwrap().iter().map(|w| (w.group.clone().unwrap(), w.minutes, w.remaining.round() as i32, w.resets_at.is_some())).collect();
-        assert_eq!(got, vec![("Gemini".into(),300,100,true),("Gemini".into(),10080,97,true),("외부 모델".into(),300,100,false),("외부 모델".into(),10080,25,true)]);
+        assert_eq!(got, vec![("Gemini".into(),300,100,true),("Gemini".into(),10080,97,true),("Claude and GPT models".into(),300,100,false),("Claude and GPT models".into(),10080,25,true)]);
     }
     #[test] fn agy_unknown_window_skipped() {
         let w = parse(r#"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"New Pool","buckets":[{"window":"daily","remaining_fraction":0.5},{"window":"5h","remaining_fraction":0.5}]}]}}}"#, NOW).unwrap();

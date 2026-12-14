@@ -1,12 +1,13 @@
 //! Pure display helpers (spec 5.3).
+use crate::i18n::{T, t, tf};
 use crate::model::{ProviderUsage, Status, UsageWindow};
 
-/// Time until reset: "3d 4h" | "2h 13m" | "45m" | "시작 전" | "갱신 중".
+/// Time until reset: "3d 4h" | "2h 13m" | "45m" | not started | resetting.
 pub fn fmt_reset(resets_at: Option<i64>, now: i64) -> String {
-    let Some(r) = resets_at else { return "시작 전".into() };
+    let Some(r) = resets_at else { return t(T::NotStarted).into() };
     let left = r.saturating_sub(now);
     if left <= 0 {
-        return "갱신 중".into();
+        return t(T::Resetting).into();
     }
     let m = left / 60_000;
     match (m / 1440, m % 1440 / 60, m % 60) {
@@ -50,12 +51,13 @@ pub fn used_tone(used: f32) -> Tone {
 }
 
 pub fn label(w: &UsageWindow) -> String {
-    match (&w.group, w.minutes) {
-        (None, 300) => "5시간".into(),
-        (None, 10080) => "주간".into(),
+    let group = w.group.as_deref().map(|g| if g == "Claude and GPT models" { t(T::OtherModels) } else { g });
+    match (group, w.minutes) {
+        (None, 300) => t(T::Hours5).into(),
+        (None, 10080) => t(T::Weekly).into(),
         (None, m) => format!("{}h", m / 60),
         (Some(g), 300) => format!("{g} 5h"),
-        (Some(g), 10080) => format!("{g} 주간"),
+        (Some(g), 10080) => format!("{g} {}", t(T::Weekly)),
         (Some(g), m) => format!("{g} {}h", m / 60),
     }
 }
@@ -67,11 +69,11 @@ pub fn tightest(p: &ProviderUsage) -> Option<&UsageWindow> {
 
 pub fn err_text(s: Status, short: bool) -> Option<&'static str> {
     Some(match (s, short) {
-        (Status::TokenExpired, false) => "토큰이 만료됐어요. claude를 한 번 실행해 주세요.",
-        (Status::TokenExpired, true) => "토큰 만료",
-        (Status::NotLoggedIn, _) => "로그인 필요",
-        (Status::Unexpected | Status::Error, false) => "사용량을 읽지 못했어요",
-        (Status::Unexpected | Status::Error, true) => "읽기 실패",
+        (Status::TokenExpired, false) => t(T::TokenExpiredLong),
+        (Status::TokenExpired, true) => t(T::TokenExpired),
+        (Status::NotLoggedIn, _) => t(T::LoginNeeded),
+        (Status::Unexpected | Status::Error, false) => t(T::ReadFailedLong),
+        (Status::Unexpected | Status::Error, true) => t(T::ReadFailed),
         (Status::Ok | Status::NotInstalled, _) => return None,
     })
 }
@@ -79,9 +81,9 @@ pub fn err_text(s: Status, short: bool) -> Option<&'static str> {
 pub fn ago(fetched_at: i64, now: i64) -> String {
     let m = now.saturating_sub(fetched_at).max(0) / 60_000;
     match m {
-        0 => "방금".into(),
-        1..=59 => format!("{m}분 전"),
-        _ => format!("{}시간 전", m / 60),
+        0 => t(T::JustNow).into(),
+        1..=59 => tf(T::MinAgo, m),
+        _ => tf(T::HoursAgo, m / 60),
     }
 }
 
@@ -112,7 +114,8 @@ pub fn ease(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ProviderUsage, Status, UsageWindow};
+    use crate::i18n::{T, t, tf};
+use crate::model::{ProviderUsage, Status, UsageWindow};
     const H: i64 = 3_600_000; const M: i64 = 60_000; const NOW: i64 = 1_797_206_400_000; // 2026-12-14T00:00Z
     fn win(minutes: u32, remaining: f32, resets_at: Option<i64>) -> UsageWindow { UsageWindow { group: None, minutes, remaining, resets_at } }
     #[test] fn fmt_reset_forms() {
@@ -146,5 +149,17 @@ mod tests {
         assert_eq!(shown(&w, false, NOW), (72.0, Some(0.25)));
         assert_eq!(shown(&w, true, NOW), (28.0, Some(0.75))); // used: bar and tick both count from the start
         assert_eq!(shown(&win(300, 100.0, None), true, NOW), (0.0, None));
+    }
+    #[test] fn labels_follow_language() {
+        let w = |g: Option<&str>, m| UsageWindow { group: g.map(Into::into), minutes: m, remaining: 50.0, resets_at: None };
+        crate::i18n::set(crate::i18n::Lang::En);
+        assert_eq!(label(&w(None, 10080)), "Weekly");
+        assert_eq!(label(&w(Some("Claude and GPT models"), 10080)), "Other Weekly");
+        assert_eq!(fmt_reset(None, NOW), "Not used");
+        crate::i18n::set(crate::i18n::Lang::Ja);
+        assert_eq!(label(&w(Some("Gemini"), 300)), "Gemini 5h");
+        assert_eq!(ago(NOW - 5 * M, NOW), "5分前");
+        crate::i18n::set(crate::i18n::Lang::Ko);
+        assert_eq!(label(&w(Some("Claude and GPT models"), 10080)), "외부 모델 주간");
     }
 }

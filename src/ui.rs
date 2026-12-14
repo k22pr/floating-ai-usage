@@ -1,5 +1,6 @@
 //! Direct2D/DirectWrite drawing. Layout is built once as a list of primitives, so measuring and painting share it.
 use crate::fmt::{self, Tone};
+use crate::i18n::{self, T, tf};
 use crate::model::{ProviderUsage, Status, UsageWindow};
 use crate::state::View;
 use crate::sys;
@@ -97,6 +98,7 @@ pub struct Gfx {
     pct_w: f32, // width of "100%" at 13 DIP, reserved in the one-line view
     pub used: bool, // show % used instead of % remaining (Settings::show_used)
     cpu_name: String,
+    fam: [HSTRING; 2], // text, icon glyphs
 }
 
 /// Per-window render target; recreated on D2DERR_RECREATE_TARGET.
@@ -127,6 +129,12 @@ fn icon_index(id: &str) -> usize {
     match id { "claude" => 0, "codex" => 1, _ => 2 }
 }
 
+fn make_fonts(dw: &IDWriteFactory, [text, glyph]: &[HSTRING; 2]) -> Result<[IDWriteTextFormat; 4]> {
+    let loc = HSTRING::from(i18n::get().locale());
+    let fmt = |fam: &HSTRING, w: i32, size: f32| unsafe { dw.CreateTextFormat(fam, None, DWRITE_FONT_WEIGHT(w), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &loc) };
+    Ok([fmt(text, 400, 12.0)?, fmt(text, 400, 13.0)?, fmt(text, 500, 13.0)?, fmt(glyph, 400, 14.0)?])
+}
+
 impl Gfx {
     pub fn new() -> Result<Gfx> {
         unsafe {
@@ -141,13 +149,18 @@ impl Gfx {
                 coll.as_ref().is_some_and(|c| c.FindFamilyName(name, &mut i, &mut found).is_ok() && found.as_bool())
             };
             let pick = |a: &str, b: &str| { let a = HSTRING::from(a); if has(&a) { a } else { HSTRING::from(b) } };
-            let (text, glyph) = (pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets"));
-            let fmt = |fam: &HSTRING, w: i32, size: f32| dw.CreateTextFormat(fam, None, DWRITE_FONT_WEIGHT(w), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("ko-KR"));
-            let fonts = [fmt(&text, 400, 12.0)?, fmt(&text, 400, 13.0)?, fmt(&text, 500, 13.0)?, fmt(&glyph, 400, 14.0)?];
-            let mut g = Gfx { d2d, dw, typo, fonts, pct_w: 0.0, used: false, cpu_name: sys::cpu_name() };
+            let fam = [pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets")];
+            let fonts = make_fonts(&dw, &fam)?;
+            let mut g = Gfx { d2d, dw, typo, fonts, fam, pct_w: 0.0, used: false, cpu_name: sys::cpu_name() };
             g.pct_w = g.text("100%", Font::Body, None, 20.0)?.1.ceil();
             Ok(g)
         }
+    }
+
+    /// Language changed: text formats carry the locale DirectWrite uses to pick CJK glyphs.
+    pub fn relocale(&mut self) -> Result<()> {
+        self.fonts = make_fonts(&self.dw, &self.fam)?;
+        Ok(())
     }
 
     /// Layout of one string: vertically centred in `h`, right-aligned when `w` is given. Returns (layout, width).
@@ -180,7 +193,7 @@ impl Gfx {
                 let mut y = self.section(&mut b, anim, p, now, 12.0)?;
                 if let Some(t) = p.fetched_at {
                     y += 8.0;
-                    let (l, _) = self.text(&format!("{} 갱신", fmt::ago(t, now)), Font::Small, None, 20.0)?;
+                    let (l, _) = self.text(&tf(T::Updated, fmt::ago(t, now)), Font::Small, None, 20.0)?;
                     b.prims.push(Prim::Text(16.0, y, l, TEXT3));
                     y += 20.0;
                 }
@@ -218,7 +231,7 @@ impl Gfx {
         b.prims.push(Prim::Text(40.0, y, l, TEXT1));
         x += 40.0 + 8.0;
         let failed = p.status != Status::Ok && !p.windows.is_empty();
-        let stale = p.fetched_at.filter(|_| failed).map(|t| format!("{} 값", fmt::ago(t, now)));
+        let stale = p.fetched_at.filter(|_| failed).map(|t| tf(T::Stale, fmt::ago(t, now)));
         for s in p.plan.iter().chain(stale.iter()) {
             let (l, w) = self.text(s, Font::Small, None, 20.0)?;
             b.prims.push(Prim::Text(x, y, l, TEXT3));
@@ -226,7 +239,7 @@ impl Gfx {
         }
         y += 20.0;
         if p.windows.is_empty() {
-            let msg = fmt::err_text(p.status, false).unwrap_or("불러오는 중");
+            let msg = fmt::err_text(p.status, false).unwrap_or(i18n::t(T::Loading));
             let (l, _) = self.text(msg, Font::Small, None, 48.0)?;
             b.prims.push(Prim::Text(40.0, y, l, TEXT2));
             return Ok(y + 48.0);
@@ -302,15 +315,15 @@ impl Gfx {
             }
             if let Some((used, total)) = pc.mem {
                 let v = used as f32 * 100.0 / total.max(1) as f32;
-                self.row_cells(b, anim, "mem", y, "메모리", v, fmt::used_tone(v), Some(&sys::fmt_mem(used, total)), None, false, true)?;
+                self.row_cells(b, anim, "mem", y, i18n::t(T::Memory), v, fmt::used_tone(v), Some(&sys::fmt_mem(used, total)), None, false, true)?;
                 y += 24.0;
             }
         }
-        // footer: "n분 전 갱신" + refresh / toggle buttons (visible on hover)
+        // footer: "updated n minutes ago" + refresh / toggle buttons (visible on hover)
         Self::divider_h(b, y + 8.0);
         y += 9.0;
         if let Some(t) = ps.iter().filter_map(|p| p.fetched_at).max() {
-            let (l, _) = self.text(&format!("{} 갱신", fmt::ago(t, now)), Font::Small, None, 36.0)?;
+            let (l, _) = self.text(&tf(T::Updated, fmt::ago(t, now)), Font::Small, None, 36.0)?;
             b.prims.push(Prim::Text(16.0, y, l, TEXT3));
         }
         let a = anim.get("btn", if hover { 1.0 } else { 0.0 }, 160.0);
