@@ -60,7 +60,7 @@ The menu also lets you:
 - Pick the language: 한국어, English, 日本語, 中文 (defaults to the Windows display language)
 - Start with Windows, and hide the widget from screen sharing and captures
 - **Show in taskbar**: puts a compact one-line view inside the taskbar, left of the tray
-- **Auto-update** (on by default): once a day it checks this repo's latest release; a newer exe is downloaded, checked against its `.sha256` and the maintainer's signature, swapped in and restarted
+- **Auto-update** (on by default): once a day it checks this repo's latest release; a newer exe is downloaded, checked, swapped in and restarted
 
 > [!NOTE]
 > Taskbar mode attaches a child window to the Windows taskbar, which is undocumented and may break with a Windows update.
@@ -83,7 +83,7 @@ Settings live in `%APPDATA%\ai-usage\settings.json`. `interval_min` sets the pol
 ## Security and privacy
 
 - Network requests go to `api.anthropic.com` (usage) and GitHub (`api.github.com` and its release-download hosts, for auto-update), HTTPS only. No telemetry
-- Auto-update only installs a release whose exe carries a valid ECDSA P-256 signature (`.sig`) from a key kept offline by the maintainer; the public key is built into the app. A hijacked GitHub account or CI can't push an update without it. The exe itself is still not Authenticode-signed, so SmartScreen may warn on a manual download. Turn auto-update off in the menu if you'd rather update by hand
+- Auto-update installs only releases signed with ECDSA P-256
 - The Claude token is **read only**, never refreshed, so your Claude Code login is left alone. It's wiped from memory after each request and never logged or saved
 - From the profile response only the plan name is kept
 - CLIs are run by absolute path with fixed arguments, inside a Job Object so they exit with the app
