@@ -1,0 +1,56 @@
+# Push a tag like v0.3.0 → test, build, and attach the exe + checksum to that tag's release.
+# Run it by hand (Actions → Release → Run workflow) to build without releasing; the exe is kept as a run artifact.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: |
+          cargo build --release --locked
+          cd target/release
+          sha256sum floating-ai-usage.exe > floating-ai-usage.exe.sha256
+          cat floating-ai-usage.exe.sha256
+
+      - name: Keep the build (manual runs)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: floating-ai-usage
+          path: |
+            target/release/floating-ai-usage.exe
+            target/release/floating-ai-usage.exe.sha256
+
+      - name: Publish to the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd target/release
+          # a release written by hand keeps its notes; otherwise create one with generated notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" floating-ai-usage.exe floating-ai-usage.exe.sha256 --clobber
+          else
+            gh release create "$TAG" floating-ai-usage.exe floating-ai-usage.exe.sha256 --title "$TAG" --generate-notes
+          fi
