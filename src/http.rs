@@ -20,7 +20,8 @@ fn opt(h: &H, option: u32, v: u32) -> windows::core::Result<()> {
 }
 
 /// HTTPS GET with spec 5.7 rules. `headers` ("Name: v\r\n"…) is wiped afterwards.
-pub fn get(host: &str, path: &str, headers: &mut String) -> Result<(u16, Vec<u8>), Status> {
+/// Returns (status, body, Retry-After seconds when sent as a number).
+pub fn get(host: &str, path: &str, headers: &mut String) -> Result<(u16, Vec<u8>, Option<u64>), Status> {
     let mut wide: Vec<u16> = Vec::with_capacity(headers.len()); // exact for ASCII headers: no realloc copies
     wide.extend(headers.encode_utf16());
     let r = request(host, path, &wide);
@@ -30,7 +31,7 @@ pub fn get(host: &str, path: &str, headers: &mut String) -> Result<(u16, Vec<u8>
     r.map_err(|_| Status::Error)
 }
 
-fn request(host: &str, path: &str, headers: &[u16]) -> windows::core::Result<(u16, Vec<u8>)> {
+fn request(host: &str, path: &str, headers: &[u16]) -> windows::core::Result<(u16, Vec<u8>, Option<u64>)> {
     unsafe {
         let fail = || windows::core::Error::from_thread();
         // No agent string: the caller's headers carry User-Agent.
@@ -52,6 +53,9 @@ fn request(host: &str, path: &str, headers: &[u16]) -> windows::core::Result<(u1
         let (mut code, mut len) = (0u32, 4u32);
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(),
             Some(&mut code as *mut u32 as _), &mut len, std::ptr::null_mut())?;
+        let (mut ra, mut len) = (0u32, 4u32); // an HTTP-date Retry-After fails the number query → None
+        let retry_after = WinHttpQueryHeaders(r.0, WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(),
+            Some(&mut ra as *mut u32 as _), &mut len, std::ptr::null_mut()).ok().map(|_| u64::from(ra));
         let mut body = Vec::new();
         let mut chunk = [0u8; 16 * 1024];
         loop {
@@ -61,6 +65,6 @@ fn request(host: &str, path: &str, headers: &[u16]) -> windows::core::Result<(u1
             body.extend_from_slice(&chunk[..n as usize]);
             if body.len() > BODY_MAX { return Err(windows::core::Error::empty()); }
         }
-        Ok((code as u16, body))
+        Ok((code as u16, body, retry_after))
     }
 }

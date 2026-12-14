@@ -79,18 +79,18 @@ cargo test
   "locked": false,
   "pos": [1520, 24],
   "capture_hidden": false,
-  "interval_min": [5, 5, 15],
+  "interval_min": [15, 5, 15],
   "show": [true, true, true, true, true]
 }
 ```
 
-`interval_min`은 Claude, Codex, Antigravity의 수집 주기(분)입니다. 최소값은 2, 2, 10분이고 `0`이면 수동 새로고침만 합니다.
+`interval_min`은 Claude, Codex, Antigravity의 수집 주기(분)입니다. Claude는 비공개 API라 기본 15분으로 아껴 부르고, 서버가 429와 함께 `Retry-After`를 보내면 그 시간 동안 부르지 않습니다. 최소값은 2, 2, 10분이고 `0`이면 수동 새로고침만 합니다.
 
 ## 사용량을 가져오는 방법
 
 | 에이전트 | 방법 | 기본 주기 |
 |---|---|---|
-| Claude | `~/.claude/.credentials.json`의 로그인 토큰으로 `GET https://api.anthropic.com/api/oauth/usage` | 5분 |
+| Claude | `~/.claude/.credentials.json`의 로그인 토큰으로 `GET https://api.anthropic.com/api/oauth/usage` | 15분 |
 | Codex | `codex -s read-only -a never app-server`를 띄워 JSON-RPC `account/rateLimits/read` 한 번 호출 후 종료 | 5분 |
 | Antigravity | `agy usage --json` | 15분 |
 | PC | `GetSystemTimes`, `GlobalMemoryStatusEx` | 2초 (위젯이 보일 때만) |

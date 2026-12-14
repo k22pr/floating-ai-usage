@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 const IDS: [&str; 3] = ["claude", "codex", "agy"];
 const MIN_INTERVAL: [u32; 3] = [2, 2, 10];
 const COOLDOWN: Duration = Duration::from_secs(30);
-const BACKOFF_429: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -27,7 +26,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, interval_min: [5, 5, 15], show: [true; 5] }
+        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, interval_min: [15, 5, 15], show: [true; 5] }
     }
 }
 
@@ -97,6 +96,11 @@ pub fn drop_vanished(paths: &mut [Option<std::path::PathBuf>; 3]) -> bool {
         gone = true;
     }
     gone
+}
+
+/// How long to leave Claude alone after a 429: the server's Retry-After, kept within 1 min..24 h; 15 min if absent.
+pub fn backoff(retry_after: Option<u64>) -> Duration {
+    Duration::from_secs(retry_after.map_or(15 * 60, |s| s.clamp(60, 24 * 3600)))
 }
 
 pub fn due(last: Option<Instant>, interval: Option<Duration>, now: Instant, woke: bool) -> bool {
@@ -223,11 +227,11 @@ pub fn start(shared: Arc<Shared>, settings: Settings, notify: impl Fn() + Send +
                 last[i] = Some(Instant::now());
                 let (new, limited) = match i {
                     0 => claude::fetch(&ua),
-                    1 => (codex::fetch(paths[1].as_deref(), &cwd), false),
-                    _ => (agy::fetch(paths[2].as_deref(), &cwd), false),
+                    1 => (codex::fetch(paths[1].as_deref(), &cwd), None),
+                    _ => (agy::fetch(paths[2].as_deref(), &cwd), None),
                 };
-                hold[i] = limited.then(|| Instant::now() + BACKOFF_429);
-                retry[i] = reason & RESUME != 0 && new.status == Status::Error && !limited;
+                hold[i] = limited.map(|ra| Instant::now() + backoff(ra));
+                retry[i] = reason & RESUME != 0 && new.status == Status::Error && limited.is_none();
                 set(&shared, i, merge(&old, new));
                 notify();
             }
@@ -259,7 +263,7 @@ mod tests {
         assert_eq!(s.interval(1), None);
         assert_eq!(s.interval(2), Some(Duration::from_secs(600)));
     }
-    #[test] fn bad_settings_file_uses_defaults() { let s = Settings::parse(br#"{"interval_min":"x"}"#); assert_eq!(s.interval_min, [5, 5, 15]); }
+    #[test] fn bad_settings_file_uses_defaults() { let s = Settings::parse(br#"{"interval_min":"x"}"#); assert_eq!(s.interval_min, [15, 5, 15]); }
     #[test] fn merge_keeps_old_values_on_failure() {
         let old = ProviderUsage { id: "claude", plan: Some("Max".into()), windows: vec![UsageWindow { group: None, minutes: 300, remaining: 72.0, resets_at: None }], status: Status::Ok, fetched_at: Some(1) };
         let new = ProviderUsage { id: "claude", plan: None, windows: vec![], status: Status::TokenExpired, fetched_at: None };
@@ -307,7 +311,7 @@ mod tests {
     #[test] fn bad_field_keeps_others() {
         let s = Settings::parse(br#"{"view":"line","pos":[10,20],"locked":true,"interval_min":"oops","show":[true,false]}"#);
         assert_eq!((s.view, s.pos, s.locked), (View::Line, Some((10, 20)), true));
-        assert_eq!(s.interval_min, [5, 5, 15]); // bad value → its own default
+        assert_eq!(s.interval_min, [15, 5, 15]); // bad value → its own default
         assert_eq!(s.show, [true; 5]);           // wrong length → default
         assert_eq!(Settings::parse(b"not json").view, View::List);
     }
@@ -317,5 +321,11 @@ mod tests {
         s.rescan(); // a later signal must not erase the pending refresh
         let w = *s.wake.lock().unwrap();
         assert!(w & REFRESH != 0 && w & RESCAN != 0);
+    }
+    #[test] fn backoff_follows_retry_after() {
+        assert_eq!(backoff(Some(3037)), Duration::from_secs(3037)); // what the server asked for
+        assert_eq!(backoff(None), Duration::from_secs(15 * 60));    // no header → 15 min
+        assert_eq!(backoff(Some(1)), Duration::from_secs(60));      // at least 1 min
+        assert_eq!(backoff(Some(u64::MAX)), Duration::from_secs(24 * 3600)); // at most 24 h
     }
 }

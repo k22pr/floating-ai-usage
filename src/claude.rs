@@ -80,18 +80,18 @@ fn read_file(p: &std::path::Path) -> Result<Vec<u8>, Status> {
     std::fs::read(p).map_err(|_| Status::Error)
 }
 
-/// One usage fetch. Second value: got 429 (caller backs off 15 min). Token never leaves this function.
-pub fn fetch(ua: &str) -> (ProviderUsage, bool) {
+/// One usage fetch. Second value: Some(Retry-After seconds, if any) on 429 — the caller backs off. Token never leaves this function.
+pub fn fetch(ua: &str) -> (ProviderUsage, Option<Option<u64>>) {
     let mut u = ProviderUsage::new("claude", Status::Ok);
     let mut raw = match creds_path().ok_or(Status::NotLoggedIn).and_then(|p| read_file(&p)) {
         Ok(b) => b,
-        Err(s) => { u.status = s; return (u, false); }
+        Err(s) => { u.status = s; return (u, None); }
     };
     let creds = std::str::from_utf8(&raw).map_err(|_| Status::Unexpected).and_then(|s| read_creds(s, now_ms()));
     wipe(&mut raw);
     let (mut token, plan) = match creds {
         Ok(c) => c,
-        Err(s) => { u.status = s; return (u, false); }
+        Err(s) => { u.status = s; return (u, None); }
     };
     u.plan = plan;
     // sized up front so no partially-filled copy of the token is freed unwiped
@@ -101,14 +101,14 @@ pub fn fetch(ua: &str) -> (ProviderUsage, bool) {
     }
     wipe(unsafe { token.as_bytes_mut() });
     let res = http::get("api.anthropic.com", "/api/oauth/usage", &mut headers);
-    let mut limited = false;
+    let mut limited = None;
     u.status = match res {
-        Ok((200..=299, body)) => match std::str::from_utf8(&body).map_err(|_| Status::Unexpected).and_then(|b| parse(b, now_ms())) {
+        Ok((200..=299, body, _)) => match std::str::from_utf8(&body).map_err(|_| Status::Unexpected).and_then(|b| parse(b, now_ms())) {
             Ok(w) => { u.windows = w; u.fetched_at = Some(now_ms()); Status::Ok }
             Err(s) => s,
         },
-        Ok((401, _)) => Status::TokenExpired,
-        Ok((429, _)) => { limited = true; Status::Error }
+        Ok((401, ..)) => Status::TokenExpired,
+        Ok((429, _, ra)) => { limited = Some(ra); Status::Error }
         _ => Status::Error, // 3xx (no redirects), 407, 5xx, network
     };
     (u, limited)
