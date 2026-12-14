@@ -419,6 +419,7 @@ impl App {
             }
             item(MF_POPUP, langs.0 as usize, T::Language); // the parent menu owns and destroys the submenu
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, &HSTRING::from(concat!("v", env!("CARGO_PKG_VERSION"))));
             item(MF_STRING, ID_QUIT, T::Quit);
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
