@@ -96,6 +96,7 @@ pub struct Gfx {
     fonts: [IDWriteTextFormat; 4],
     pct_w: f32, // width of "100%" at 13 DIP, reserved in the one-line view
     pub used: bool, // show % used instead of % remaining (Settings::show_used)
+    cpu_name: String,
 }
 
 /// Per-window render target; recreated on D2DERR_RECREATE_TARGET.
@@ -143,7 +144,7 @@ impl Gfx {
             let (text, glyph) = (pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets"));
             let fmt = |fam: &HSTRING, w: i32, size: f32| dw.CreateTextFormat(fam, None, DWRITE_FONT_WEIGHT(w), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("ko-KR"));
             let fonts = [fmt(&text, 400, 12.0)?, fmt(&text, 400, 13.0)?, fmt(&text, 500, 13.0)?, fmt(&glyph, 400, 14.0)?];
-            let mut g = Gfx { d2d, dw, typo, fonts, pct_w: 0.0, used: false };
+            let mut g = Gfx { d2d, dw, typo, fonts, pct_w: 0.0, used: false, cpu_name: sys::cpu_name() };
             g.pct_w = g.text("100%", Font::Body, None, 20.0)?.1.ceil();
             Ok(g)
         }
@@ -296,7 +297,7 @@ impl Gfx {
             y += 20.0;
             if let Some(cpu) = pc.cpu {
                 let v = cpu.unwrap_or(f32::NAN);
-                self.row_cells(b, anim, "cpu", y, "CPU", v, fmt::used_tone(v), None, None, false, true)?;
+                self.row_cells(b, anim, "cpu", y, "CPU", v, fmt::used_tone(v), Some(&self.cpu_name).filter(|n| !n.is_empty()).map(|n| n.as_str()), None, false, true)?;
                 y += 24.0;
             }
             if let Some((used, total)) = pc.mem {
