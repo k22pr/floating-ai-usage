@@ -393,16 +393,30 @@ impl Gfx {
         if let Some(pc) = pc.filter(|pc| pc.cpu.is_some() || pc.mem.is_some()) {
             sep(b, &mut x, &mut first);
             let mem = pc.mem.map(|(u, t)| u as f32 * 100.0 / t.max(1) as f32);
-            for (name, v) in [("CPU", pc.cpu.map(|c| c.unwrap_or(f32::NAN))), ("MEM", mem)] {
-                let Some(v) = v else { continue };
-                put(b, &mut x, name, Font::Small, TEXT3)?;
-                x += gap;
-                let t = anim.get(&format!("{name}/c"), tone_f(fmt::used_tone(v)), 160.0);
-                let s = if v.is_nan() { "–".to_string() } else { format!("{}%", v.round()) };
-                b.prims.push(Prim::Text(x, 0.0, pct(&s)?, tone_color(TEXT1, t)));
-                x += self.pct_w + if self.compact { 6.0 } else { 8.0 };
+            let rows: Vec<_> = [("CPU", pc.cpu.map(|c| c.unwrap_or(f32::NAN))), ("MEM", mem)].into_iter().filter_map(|(n, v)| v.map(|v| (n, v))).collect();
+            let txt = |v: f32| if v.is_nan() { "–".to_string() } else { format!("{}%", v.round()) };
+            if self.compact {
+                // taskbar: CPU over MEM in one cell, labels in one column, % right-aligned
+                let ls = rows.iter().map(|(n, _)| self.text(n, Font::Small, None, 14.0)).collect::<Result<Vec<_>>>()?;
+                let lw = ls.iter().fold(0.0f32, |m, l| m.max(l.1));
+                for (k, (&(name, v), (l, _))) in rows.iter().zip(ls).enumerate() {
+                    let ty = if rows.len() == 1 { H / 2.0 - 7.0 } else { [4.0, 18.0][k] };
+                    b.prims.push(Prim::Text(x, ty, l, TEXT3));
+                    let t = anim.get(&format!("{name}/c"), tone_f(fmt::used_tone(v)), 160.0);
+                    let pl = self.text(&txt(v), Font::Small, Some(self.pct_w), 14.0)?.0;
+                    b.prims.push(Prim::Text(x + lw + gap, ty, pl, tone_color(TEXT1, t)));
+                }
+                x += lw + gap + self.pct_w;
+            } else {
+                for (name, v) in rows {
+                    put(b, &mut x, name, Font::Small, TEXT3)?;
+                    x += gap;
+                    let t = anim.get(&format!("{name}/c"), tone_f(fmt::used_tone(v)), 160.0);
+                    b.prims.push(Prim::Text(x, 0.0, pct(&txt(v))?, tone_color(TEXT1, t)));
+                    x += self.pct_w + 8.0;
+                }
+                x -= 8.0;
             }
-            x -= if self.compact { 6.0 } else { 8.0 };
         }
         x += pad;
         if self.compact {
