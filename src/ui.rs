@@ -98,6 +98,7 @@ pub struct Gfx {
     fonts: [IDWriteTextFormat; 4],
     pct_w: f32, // width of "100%" at 13 DIP, reserved in the one-line view
     pub used: bool, // show % used instead of % remaining (Settings::show_used)
+    pub lowest: bool, // line view: one gauge per agent (Settings::lowest_only)
     pub compact: bool, // taskbar: no agent names, no window labels, tighter padding, no toggle button
     cpu_name: String,
     fam: [HSTRING; 2], // text, icon glyphs
@@ -153,7 +154,7 @@ impl Gfx {
             let pick = |a: &str, b: &str| { let a = HSTRING::from(a); if has(&a) { a } else { HSTRING::from(b) } };
             let fam = [pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets")];
             let fonts = make_fonts(&dw, &fam)?;
-            let mut g = Gfx { d2d, dw, typo, fonts, fam, pct_w: 0.0, used: false, compact: false, cpu_name: sys::cpu_name() };
+            let mut g = Gfx { d2d, dw, typo, fonts, fam, pct_w: 0.0, used: false, lowest: false, compact: false, cpu_name: sys::cpu_name() };
             g.pct_w = g.text("100%", Font::Body, None, 20.0)?.1.ceil();
             Ok(g)
         }
@@ -371,7 +372,7 @@ impl Gfx {
                 put(b, &mut x, fmt::name(p.id, true), Font::Small, TEXT2)?;
                 x += 8.0;
             }
-            let ws = fmt::main_pair(p);
+            let ws = fmt::line_windows(p, self.lowest);
             if ws.is_empty() {
                 put(b, &mut x, fmt::err_text(p.status, true).unwrap_or("…"), Font::Small, TEXT2)?;
             } else {

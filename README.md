@@ -15,7 +15,7 @@ A tiny Windows widget that keeps the **remaining usage** of Claude Code, Codex C
 |---|---|
 | ![List view](screenshots/list.png) | ![Menu](screenshots/menu.png) |
 
-One-line view: each agent shows its 5-hour gauge on top and its weekly gauge below (Gemini for Antigravity). Hover a segment to see all its limits.
+One-line view: each agent shows its 5-hour gauge on top and its weekly gauge below (Gemini for Antigravity), or only the one with less left. Hover a segment to see all its limits.
 
 ![One-line view with details](screenshots/line-detail.png)
 
@@ -59,6 +59,7 @@ The menu also lets you:
 
 - Show or hide each item (Claude, Codex, Antigravity, CPU, memory). Hidden agents aren't polled
 - Switch between % used and % remaining
+- Show only the tightest limit in the one-line / taskbar view
 - Pick the language: 한국어, English, 日本語, 中文 (defaults to the Windows display language)
 - Start with Windows, and hide the widget from screen sharing and captures
 - **Show in taskbar**: puts a compact one-line view inside the taskbar, left of the tray

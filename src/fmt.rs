@@ -80,6 +80,13 @@ pub fn main_pair(p: &ProviderUsage) -> Vec<&UsageWindow> {
     }
 }
 
+/// What the line / taskbar view draws: the pair, or with `lowest` only the one with less left.
+pub fn line_windows(p: &ProviderUsage, lowest: bool) -> Vec<&UsageWindow> {
+    let v = main_pair(p);
+    if !lowest { return v; }
+    v.into_iter().min_by(|a, b| a.remaining.total_cmp(&b.remaining)).into_iter().collect()
+}
+
 pub fn err_text(s: Status, short: bool) -> Option<&'static str> {
     Some(match (s, short) {
         (Status::TokenExpired, false) => t(T::TokenExpiredLong),
@@ -162,6 +169,14 @@ use crate::model::{ProviderUsage, Status, UsageWindow};
         assert_eq!(main_pair(&p).len(), 1);
         p.windows.clear();
         assert!(main_pair(&p).is_empty());
+    }
+    #[test] fn line_windows_lowest_only() {
+        let mut p = ProviderUsage::new("claude", Status::Ok);
+        p.windows = vec![win(10080, 59.0, Some(NOW)), win(300, 93.0, Some(NOW))];
+        assert_eq!(line_windows(&p, false).len(), 2);
+        assert_eq!(line_windows(&p, true).iter().map(|w| w.minutes).collect::<Vec<_>>(), [10080]);
+        p.windows.clear();
+        assert!(line_windows(&p, true).is_empty());
     }
     #[test] fn err_texts() { assert_eq!(err_text(Status::TokenExpired, true), Some("토큰 만료")); assert_eq!(err_text(Status::Ok, false), None); }
     #[test] fn ease_ends_and_monotonic() {

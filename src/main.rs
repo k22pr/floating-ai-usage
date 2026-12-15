@@ -49,6 +49,7 @@ const ID_CAPTURE: usize = 6;
 const ID_USED: usize = 7;
 const ID_TASKBAR: usize = 8;
 const ID_UPDATE: usize = 9;
+const ID_LOWEST: usize = 30;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ID_SHOW: usize = 10; // 10..=14: claude, codex, agy, cpu, mem
 const ID_LANG: usize = 20; // 20..=23: i18n::ALL
@@ -211,7 +212,7 @@ impl App {
         } else {
             None
         };
-        let tip = self.vis.iter().map(|p| match fmt::main_pair(p).into_iter().min_by(|a, b| a.remaining.total_cmp(&b.remaining)) {
+        let tip = self.vis.iter().map(|p| match fmt::line_windows(p, true).into_iter().next() {
             Some(w) => format!("{} {}%{}", fmt::name(p.id, true), fmt::shown(w, self.settings.show_used, 0).0.round(), if self.settings.show_used { t(T::UsedSuffix) } else { "" }),
             None => format!("{} {}", fmt::name(p.id, true), fmt::err_text(p.status, true).unwrap_or("…")),
         });
@@ -415,6 +416,7 @@ impl App {
             item(check(self.settings.locked) | off, ID_LOCK, T::Lock);
             item(check(autostart()), ID_AUTO, T::Autostart);
             item(MF_STRING, ID_USED, if self.settings.show_used { T::ToRemaining } else { T::ToUsed });
+            item(check(self.settings.lowest_only), ID_LOWEST, T::LowestOnly);
             item(check(self.settings.capture_hidden) | off, ID_CAPTURE, T::HideCapture);
             item(check(self.bar.is_some()), ID_TASKBAR, T::Taskbar);
             item(check(self.settings.auto_update), ID_UPDATE, T::AutoUpdate);
@@ -447,6 +449,11 @@ impl App {
                 ID_TASKBAR => {
                     self.set_taskbar(self.bar.is_none());
                     self.settings.save();
+                }
+                ID_LOWEST => {
+                    self.settings.lowest_only ^= true;
+                    self.settings.save();
+                    self.gfx.lowest = self.settings.lowest_only;
                 }
                 ID_USED => {
                     self.settings.show_used ^= true;
@@ -798,6 +805,7 @@ fn main() -> Result<()> {
         SetTimer(Some(main), T_MINUTE, 60_000, None);
         with_app(|a| {
             a.gfx.used = a.settings.show_used;
+            a.gfx.lowest = a.settings.lowest_only;
             a.apply_capture();
             if a.settings.taskbar { a.set_taskbar(true) } // falls back to floating if the taskbar can't host it
             a.update_pc_timer();
