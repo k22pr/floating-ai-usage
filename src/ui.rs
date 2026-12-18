@@ -251,6 +251,12 @@ impl Gfx {
             self.row(b, anim, &format!("{}/{i}", p.id), y, &fmt::label(w), w, now)?;
             y += 24.0;
         }
+        // old values kept after a failed fetch: say why, or "N hours ago" alone looks like a freeze
+        if let Some(msg) = fmt::err_text(p.status, false).filter(|_| failed) {
+            let (l, _) = self.text(msg, Font::Small, Some(288.0), 20.0)?;
+            b.prims.push(Prim::Text(40.0, y + 4.0, l, TEXT2));
+            y += 24.0;
+        }
         Ok(y)
     }
 
@@ -373,6 +379,7 @@ impl Gfx {
                 x += 8.0;
             }
             let ws = fmt::line_windows(p, self.lowest);
+            let failed = p.status != Status::Ok; // old values: drawn muted
             if ws.is_empty() {
                 put(b, &mut x, fmt::err_text(p.status, true).unwrap_or("…"), Font::Small, TEXT2)?;
             } else {
@@ -381,11 +388,11 @@ impl Gfx {
                     let cy = if ws.len() == 1 { H / 2.0 } else { [11.0, 25.0][k] };
                     let t = anim.get(&format!("{}/l{k}/c", p.id), tone_f(fmt::tone(w.remaining)), 160.0);
                     let (v, pace) = fmt::shown(w, self.used, now);
-                    self.bar(b, anim, &format!("{}/l{k}", p.id), x, cy, 36.0, v, t, pace, w.resets_at.is_none(), false);
+                    self.bar(b, anim, &format!("{}/l{k}", p.id), x, cy, 36.0, v, t, pace, failed || w.resets_at.is_none(), false);
                     let s = format!("{}%", v.round());
                     let l = if ws.len() == 1 { pct(&s)? } else { self.text(&s, Font::Small, Some(self.pct_w), 14.0)?.0 };
                     let ty = if ws.len() == 1 { 0.0 } else { cy - 7.0 };
-                    b.prims.push(Prim::Text(x + 36.0 + gap, ty, l, tone_color(TEXT1, t)));
+                    b.prims.push(Prim::Text(x + 36.0 + gap, ty, l, if failed { TEXT3 } else { tone_color(TEXT1, t) }));
                 }
                 x += 36.0 + gap + self.pct_w;
             }
