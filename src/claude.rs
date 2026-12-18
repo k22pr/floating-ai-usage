@@ -79,6 +79,19 @@ fn creds_path() -> Option<std::path::PathBuf> {
     Some(dir.join(".credentials.json"))
 }
 
+/// Expiry (ms) of the stored token; the token itself is never copied.
+pub fn expires_at() -> Option<i64> {
+    let mut raw = read_file(&creds_path()?).ok()?;
+    let e = std::str::from_utf8(&raw).ok().and_then(|s| serde_json::from_str::<Creds>(s).ok()).and_then(|c| c.oauth?.expires_at);
+    wipe(&mut raw);
+    e
+}
+
+/// Expired or within 30 min of it (more than one 15-min fetch interval): time to let the CLI renew it.
+pub fn needs_renew(expires_at: Option<i64>, now_ms: i64) -> bool {
+    expires_at.is_some_and(|e| e - now_ms < 30 * 60_000)
+}
+
 /// True when a credentials file exists (used to decide "installed" together with the exe).
 pub fn has_creds() -> bool {
     creds_path().is_some_and(|p| p.is_file())
@@ -188,6 +201,12 @@ mod tests {
     #[test] fn out_of_range_clamped() { assert_eq!(parse(r#"{"five_hour":{"utilization":130}}"#, NOW).unwrap()[0].remaining, 0.0); }
     #[test] fn creds_expired() { assert_eq!(read_creds(r#"{"claudeAiOauth":{"accessToken":"t","expiresAt":1000}}"#, 2000), Err(Status::TokenExpired)); }
     #[test] fn creds_ok_plan() { assert_eq!(read_creds(r#"{"claudeAiOauth":{"accessToken":"t","expiresAt":3000,"subscriptionType":"max"}}"#, 2000), Ok(("t".into(), Some("Max".into())))); }
+    #[test] fn renew_when_expired_or_close() {
+        assert!(needs_renew(Some(NOW - 1), NOW));                // expired
+        assert!(needs_renew(Some(NOW + 29 * 60_000), NOW));      // within 30 min
+        assert!(!needs_renew(Some(NOW + 31 * 60_000), NOW));     // still fine
+        assert!(!needs_renew(None, NOW));                        // no expiry recorded: leave it
+    }
     #[test] fn creds_missing_token() { assert_eq!(read_creds("{}", 0), Err(Status::NotLoggedIn)); }
     #[test] fn creds_rejects_header_injection() { assert_eq!(read_creds(r#"{"claudeAiOauth":{"accessToken":"t\r\nX-Evil: 1","expiresAt":3000}}"#, 2000), Err(Status::Unexpected)); }
     #[test] fn user_agent_sanitized() {

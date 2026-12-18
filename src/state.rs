@@ -1,4 +1,4 @@
-use crate::model::{ProviderUsage, Status};
+use crate::model::{now_ms, ProviderUsage, Status};
 use crate::{agy, claude, codex, proc};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -196,6 +196,7 @@ pub fn start(shared: Arc<Shared>, settings: Settings, notify: impl Fn() + Send +
         let mut retry = [false; 3];
         // plan name ("Ultra") from the profile: once a day, an hour after a failure
         let (mut plan, mut plan_next): (Option<String>, Option<Instant>) = (None, None); // a fetch right after resume often beats the network; try once more next tick
+        let mut last_renew: Option<Instant> = None;
         let mut shown = shared.show.lock().map(|g| *g).unwrap_or([true; 5]);
         let mut last_rescan: Option<Instant> = None;
         let mut reason = 0u8;
@@ -247,6 +248,13 @@ pub fn start(shared: Arc<Shared>, settings: Settings, notify: impl Fn() + Send +
                 let want_plan = plan_next.is_none_or(|t| now >= t);
                 let (mut new, limited) = match i {
                     0 => {
+                        // the widget never writes credentials: let the CLI renew a token that is about to lapse,
+                        // at most every 30 min (its output, incl. the account email, is dropped unread)
+                        let renew = last_renew.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1800));
+                        if let Some(exe) = paths[0].as_deref().filter(|_| renew && claude::needs_renew(claude::expires_at(), now_ms())) {
+                            last_renew = Some(now);
+                            let _ = proc::output(exe, &["auth", "status"], &cwd, Duration::from_secs(30));
+                        }
                         let (u, l, p) = claude::fetch(&ua, want_plan);
                         if want_plan && u.status == Status::Ok {
                             plan_next = Some(Instant::now() + if p.is_some() { Duration::from_secs(24 * 3600) } else { Duration::from_secs(3600) });
