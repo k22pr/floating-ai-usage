@@ -87,7 +87,7 @@ Settings live in `%APPDATA%\ai-usage\settings.json`. `interval_min` sets the pol
 
 - Network requests go to `api.anthropic.com` (usage) and GitHub (`api.github.com` and its release-download hosts, for auto-update), HTTPS only. No telemetry
 - Auto-update installs only releases signed with ECDSA P-256
-- The Claude token is **read only**: the widget never writes it, so your Claude Code login is left alone. When it is about to expire, the widget runs `claude auth status` (at most every 30 min) so the Claude CLI renews it itself. It's wiped from memory after each request and never logged or saved
+- The Claude token is **read only**, never refreshed, so your Claude Code login is left alone. It's wiped from memory after each request and never logged or saved
 - From the profile response only the plan name is kept
 - CLIs are run by absolute path with fixed arguments, inside a Job Object so they exit with the app
 
