@@ -69,7 +69,7 @@ The menu also lets you:
 > Taskbar mode attaches a child window to the Windows taskbar, which is undocumented and may break with a Windows update.
 > It only uses the primary monitor's taskbar, and dragging, lock and hide-from-sharing don't apply there.
 
-Settings live in `%APPDATA%\ai-usage\settings.json` (menu → Open settings file); edits take effect after a restart. `interval_min` sets the poll interval in minutes for Claude, Codex and Antigravity (default `[15, 5, 15]`, minimum `[2, 2, 10]`, `0` = manual refresh only).
+Settings live in `%APPDATA%\ai-usage\settings.json` (menu → Open settings file); edits take effect after a restart. `interval_min` sets the poll interval in minutes for Claude, Codex and Antigravity (default `[15, 5, 5]`, minimum `[2, 2, 2]`, `0` = manual refresh only).
 
 If the widget is gone, `%APPDATA%\ai-usage\exit.log` says why: one line per start and per exit (menu, update, a program closing it, Windows shutdown). A start with no exit line before it means the process was killed.
 
@@ -79,7 +79,7 @@ If the widget is gone, `%APPDATA%\ai-usage\exit.log` says why: one line per star
 |---|---|---|
 | Claude | `GET https://api.anthropic.com/api/oauth/usage` with the token in `~/.claude/.credentials.json`. The plan name comes from `/api/oauth/profile` once a day | 15 min |
 | Codex | `codex app-server` (read-only), one `account/rateLimits/read` call | 5 min |
-| Antigravity | `agy usage --json` | 15 min |
+| Antigravity | `agy usage --json` | 5 min |
 
 > [!WARNING]
 > Claude's usage endpoint is **not a public API** and may change or be blocked without notice.

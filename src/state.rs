@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const IDS: [&str; 3] = ["claude", "codex", "agy"];
-const MIN_INTERVAL: [u32; 3] = [2, 2, 10];
+const MIN_INTERVAL: [u32; 3] = [2, 2, 2];
 const COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
@@ -32,7 +32,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, lowest_only: false, interval_min: [15, 5, 15], show: [true; 5], taskbar: false, taskbar_left: false, auto_update: true, lang: None }
+        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, lowest_only: false, interval_min: [15, 5, 5], show: [true; 5], taskbar: false, taskbar_left: false, auto_update: true, lang: None }
     }
 }
 
@@ -64,6 +64,10 @@ impl Settings {
         take(&o, "pos", &mut s.pos);
         take(&o, "capture_hidden", &mut s.capture_hidden);
         take(&o, "interval_min", &mut s.interval_min);
+        // a file from v0.5.5 or older (no taskbar_left yet) holds agy's old 15 min default: move it to 5, once
+        if !o.contains_key("taskbar_left") && s.interval_min[2] == 15 {
+            s.interval_min[2] = 5;
+        }
         take(&o, "show", &mut s.show);
         take(&o, "show_used", &mut s.show_used);
         take(&o, "lowest_only", &mut s.lowest_only);
@@ -315,9 +319,16 @@ mod tests {
         let s = Settings { interval_min: [1, 0, 3], ..Default::default() };
         assert_eq!(s.interval(0), Some(Duration::from_secs(120)));
         assert_eq!(s.interval(1), None);
-        assert_eq!(s.interval(2), Some(Duration::from_secs(600)));
+        assert_eq!(s.interval(2), Some(Duration::from_secs(180)));
     }
-    #[test] fn bad_settings_file_uses_defaults() { let s = Settings::parse(br#"{"interval_min":"x"}"#); assert_eq!(s.interval_min, [15, 5, 15]); }
+    #[test] fn old_default_agy_interval_moves_to_5() {
+        // settings saved by v0.5.5 or older hold the old default, which nobody could change in the menu
+        assert_eq!(Settings::parse(br#"{"interval_min":[5,5,15]}"#).interval_min, [5, 5, 5]);
+        assert_eq!(Settings::parse(br#"{"interval_min":[15,5,30]}"#).interval_min, [15, 5, 30]);
+        // a newer file: 15 was chosen on purpose
+        assert_eq!(Settings::parse(br#"{"interval_min":[15,5,15],"taskbar_left":false}"#).interval_min, [15, 5, 15]);
+    }
+    #[test] fn bad_settings_file_uses_defaults() { let s = Settings::parse(br#"{"interval_min":"x"}"#); assert_eq!(s.interval_min, [15, 5, 5]); }
     #[test] fn merge_keeps_old_values_on_failure() {
         let old = ProviderUsage { id: "claude", plan: Some("Max".into()), windows: vec![UsageWindow { group: None, minutes: 300, remaining: 72.0, resets_at: None }], status: Status::Ok, fetched_at: Some(1) };
         let new = ProviderUsage { id: "claude", plan: None, windows: vec![], status: Status::TokenExpired, fetched_at: None };
@@ -365,7 +376,7 @@ mod tests {
     #[test] fn bad_field_keeps_others() {
         let s = Settings::parse(br#"{"view":"line","pos":[10,20],"locked":true,"interval_min":"oops","show":[true,false]}"#);
         assert_eq!((s.view, s.pos, s.locked), (View::Line, Some((10, 20)), true));
-        assert_eq!(s.interval_min, [15, 5, 15]); // bad value → its own default
+        assert_eq!(s.interval_min, [15, 5, 5]); // bad value → its own default
         assert_eq!(s.show, [true; 5]);           // wrong length → default
         assert_eq!(Settings::parse(b"not json").view, View::List);
     }
