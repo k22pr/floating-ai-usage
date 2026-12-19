@@ -71,6 +71,8 @@ The menu also lets you:
 
 Settings live in `%APPDATA%\ai-usage\settings.json`. `interval_min` sets the poll interval in minutes for Claude, Codex and Antigravity (default `[15, 5, 15]`, minimum `[2, 2, 10]`, `0` = manual refresh only).
 
+If the widget is gone, `%APPDATA%\ai-usage\exit.log` says why: one line per start and per exit (menu, update, a program closing it, Windows shutdown). A start with no exit line before it means the process was killed.
+
 ## How usage is read
 
 | Agent | Source | Default interval |

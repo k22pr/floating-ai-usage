@@ -18,7 +18,7 @@ use state::{Settings, Shared, View};
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use ui::{Anim, Built, Gfx, Hit, Kind, Pc, Surface};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -436,7 +436,7 @@ impl App {
             let _ = DestroyMenu(m);
             self.hover = false; // WM_MOUSELEAVE / WM_APP_DATA sent during the menu were dropped
             match cmd {
-                ID_QUIT => { let _ = DestroyWindow(self.main); }
+                ID_QUIT => { exit_log("exit: menu Quit"); let _ = DestroyWindow(self.main); }
                 ID_REFRESH => self.shared.refresh(),
                 ID_VIEW => self.toggle_view(),
                 ID_LOCK => self.toggle_lock(),
@@ -613,8 +613,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     && let Some(exe) = update::swap()
                     && std::process::Command::new(exe).arg("--after-update").spawn().is_ok()
                 {
+                    exit_log("exit: restarting into the update");
                     let _ = DestroyWindow(hwnd);
                 }
+                LRESULT(0)
+            }
+            WM_CLOSE if is_main(hwnd) => {
+                exit_log("exit: WM_CLOSE from another program");
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_ENDSESSION if wp.0 != 0 && is_main(hwnd) => {
+                // the process is ended right after this returns; lParam bit 0 = ENDSESSION_CLOSEAPP (Restart Manager)
+                exit_log(if lp.0 & 1 != 0 { "exit: closed by Restart Manager (an installer or updater)" } else { "exit: Windows shutdown / sign-out" });
                 LRESULT(0)
             }
             WM_APP_PAINT => {
@@ -721,6 +731,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_DESTROY if !is_main(hwnd) => LRESULT(0), // the bar dies with Explorer; TaskbarCreated rebuilds it
             WM_DESTROY => {
+                exit_log("exit: window destroyed (no known reason)");
                 tray(hwnd, NIM_DELETE, "");
                 with_app(|a| a.shared.quit());
                 PostQuitMessage(0);
@@ -728,6 +739,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+}
+
+static EXIT_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The first known reason wins; WM_DESTROY's catch-all then adds nothing.
+fn exit_log(why: &str) {
+    if !EXIT_LOGGED.swap(true, Ordering::Relaxed) {
+        state::log_event(why);
     }
 }
 
@@ -749,11 +769,15 @@ fn main() -> Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 continue;
             }
+            if after_update {
+                state::log_event("start after update gave up: the old copy is still running");
+            }
             if let Ok(h) = FindWindowW(w!("ai-usage"), None) {
                 let _ = PostMessageW(Some(h), WM_APP_SHOW, WPARAM(0), LPARAM(0));
             }
             return Ok(());
         };
+        state::log_event(if after_update { "start (after update)" } else { "start" });
         update::cleanup();
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         let wc = WNDCLASSW {

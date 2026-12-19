@@ -98,6 +98,23 @@ pub fn merge(old: &ProviderUsage, new: ProviderUsage) -> ProviderUsage {
     ProviderUsage { windows: old.windows.clone(), plan: new.plan.or_else(|| old.plan.clone()), fetched_at: old.fetched_at, ..new }
 }
 
+fn log_line(t: &windows::Win32::Foundation::SYSTEMTIME, what: &str) -> String {
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} v{} {what}\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, env!("CARGO_PKG_VERSION"))
+}
+
+/// One line per start / exit in `exit.log`: a start with no exit line before the next start means a forced kill.
+pub fn log_event(what: &str) {
+    use std::io::Write;
+    let p = app_dir().join("exit.log");
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 64 * 1024) {
+        let _ = std::fs::remove_file(&p); // shortcut: old history is dropped at 64 KB, enough for months of lines
+    }
+    let line = log_line(&unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }, what);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
 /// Forget executables that were deleted (uninstall without a PATH change). True if any went.
 pub fn drop_vanished(paths: &mut [Option<std::path::PathBuf>; 3]) -> bool {
     let mut gone = false;
@@ -365,6 +382,11 @@ mod tests {
     #[test] fn lowest_only_saved() {
         assert!(!Settings::default().lowest_only); // both gauges by default
         assert!(Settings::parse(br#"{"lowest_only":true}"#).lowest_only);
+    }
+    #[test] fn log_line_format() {
+        use windows::Win32::Foundation::SYSTEMTIME;
+        let t = SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 9, wHour: 7, wMinute: 5, wSecond: 3, ..Default::default() };
+        assert_eq!(log_line(&t, "exit: menu"), format!("2026-12-09 07:05:03 v{} exit: menu\n", env!("CARGO_PKG_VERSION")));
     }
     #[test] fn lang_saved() {
         assert_eq!(Settings::default().lang, None); // follow Windows
