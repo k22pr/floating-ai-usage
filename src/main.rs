@@ -423,9 +423,13 @@ impl App {
         let vram = self.gpu.as_ref().and_then(|g| g.as_ref()).filter(|_| self.settings.show[7]).and_then(|g| g.vram());
         let next = Pc { cpu: Some(cpu), mem: Some(sys::memory()), gpu, vram, net };
         let key = |p: &Pc| (p.cpu.flatten().map(|c| c.round() as i32), p.mem.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.gpu.flatten().map(|c| c.round() as i32), p.vram.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.net.flatten().map(|(d, u)| [sys::fmt_rate(d), sys::fmt_rate(u)]));
-        let changed = key(&next) != key(&self.pc);
+        // a row that appears or goes (VRAM's first reading, a counter that stops) changes the size: re-lay out
+        let rows = |p: &Pc| (p.cpu.is_some(), p.mem.is_some(), p.gpu.is_some(), p.vram.is_some(), p.net.is_some());
+        let (changed, resized) = (key(&next) != key(&self.pc), rows(&next) != rows(&self.pc));
         self.pc = next;
-        if changed {
+        if resized {
+            self.relayout();
+        } else if changed {
             self.invalidate();
         }
     }
