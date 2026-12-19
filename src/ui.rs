@@ -41,7 +41,7 @@ pub enum Hit { None, Refresh, Toggle, Seg(usize) }
 
 /// PC usage shown in the PC section; `None` fields are turned off.
 #[derive(Clone, Copy, PartialEq, Default)]
-pub struct Pc { pub cpu: Option<Option<f32>>, pub mem: Option<(u64, u64)> } // cpu: Some(None) = first sample pending
+pub struct Pc { pub cpu: Option<Option<f32>>, pub mem: Option<(u64, u64)>, pub gpu: Option<Option<f32>> } // Some(None) = first sample pending
 
 pub enum Kind<'a> {
     Main { view: View, ps: &'a [ProviderUsage], pc: Option<Pc>, note: Option<&'static str> },
@@ -101,6 +101,7 @@ pub struct Gfx {
     pub lowest: bool, // line view: one gauge per agent (Settings::lowest_only)
     pub compact: bool, // taskbar: no agent names, no window labels, tighter padding, no toggle button
     cpu_name: String,
+    pub gpu_name: String,
     fam: [HSTRING; 2], // text, icon glyphs
 }
 
@@ -154,7 +155,7 @@ impl Gfx {
             let pick = |a: &str, b: &str| { let a = HSTRING::from(a); if has(&a) { a } else { HSTRING::from(b) } };
             let fam = [pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets")];
             let fonts = make_fonts(&dw, &fam)?;
-            let mut g = Gfx { d2d, dw, typo, fonts, fam, pct_w: 0.0, used: false, lowest: false, compact: false, cpu_name: sys::cpu_name() };
+            let mut g = Gfx { d2d, dw, typo, fonts, fam, pct_w: 0.0, used: false, lowest: false, compact: false, cpu_name: sys::cpu_name(), gpu_name: String::new() };
             g.pct_w = g.text("100%", Font::Body, None, 20.0)?.1.ceil();
             Ok(g)
         }
@@ -327,6 +328,11 @@ impl Gfx {
                 self.row_cells(b, anim, "mem", y, i18n::t(T::Memory), v, fmt::used_tone(v), Some(&sys::fmt_mem(used, total)), None, false, true)?;
                 y += 24.0;
             }
+            if let Some(gpu) = pc.gpu {
+                let v = gpu.unwrap_or(f32::NAN);
+                self.row_cells(b, anim, "gpu", y, "GPU", v, fmt::used_tone(v), Some(&self.gpu_name).filter(|n| !n.is_empty()).map(|n| n.as_str()), None, false, true)?;
+                y += 24.0;
+            }
         }
         // footer: "updated n minutes ago" + refresh / toggle buttons (visible on hover)
         Self::divider_h(b, y + 8.0);
@@ -398,23 +404,28 @@ impl Gfx {
             }
             b.hits.push((rect(start - pad, 0.0, x - start + 2.0 * pad, H), Hit::Seg(i)));
         }
-        if let Some(pc) = pc.filter(|pc| pc.cpu.is_some() || pc.mem.is_some()) {
+        if let Some(pc) = pc.filter(|pc| pc.cpu.is_some() || pc.mem.is_some() || pc.gpu.is_some()) {
             sep(b, &mut x, &mut first);
             let mem = pc.mem.map(|(u, t)| u as f32 * 100.0 / t.max(1) as f32);
-            let rows: Vec<_> = [("CPU", pc.cpu.map(|c| c.unwrap_or(f32::NAN))), ("MEM", mem)].into_iter().filter_map(|(n, v)| v.map(|v| (n, v))).collect();
+            let rows: Vec<_> = [("CPU", pc.cpu.map(|c| c.unwrap_or(f32::NAN))), ("MEM", mem), ("GPU", pc.gpu.map(|c| c.unwrap_or(f32::NAN)))].into_iter().filter_map(|(n, v)| v.map(|v| (n, v))).collect();
             let txt = |v: f32| if v.is_nan() { "–".to_string() } else { format!("{}%", v.round()) };
             if self.compact {
-                // taskbar: CPU over MEM in one cell, labels in one column, % right-aligned
-                let ls = rows.iter().map(|(n, _)| self.text(n, Font::Small, None, 14.0)).collect::<Result<Vec<_>>>()?;
-                let lw = ls.iter().fold(0.0f32, |m, l| m.max(l.1));
-                for (k, (&(name, v), (l, _))) in rows.iter().zip(ls).enumerate() {
-                    let ty = if rows.len() == 1 { H / 2.0 - 7.0 } else { [4.0, 18.0][k] };
-                    b.prims.push(Prim::Text(x, ty, l, TEXT3));
-                    let t = anim.get(&format!("{name}/c"), tone_f(fmt::used_tone(v)), 160.0);
-                    let pl = self.text(&txt(v), Font::Small, Some(self.pct_w), 14.0)?.0;
-                    b.prims.push(Prim::Text(x + lw + gap, ty, pl, tone_color(TEXT1, t)));
+                // taskbar: two per cell, one over the other (CPU over MEM, then GPU), labels in one column, % right-aligned
+                for (c, cell) in rows.chunks(2).enumerate() {
+                    if c > 0 {
+                        x += 8.0;
+                    }
+                    let ls = cell.iter().map(|(n, _)| self.text(n, Font::Small, None, 14.0)).collect::<Result<Vec<_>>>()?;
+                    let lw = ls.iter().fold(0.0f32, |m, l| m.max(l.1));
+                    for (k, (&(name, v), (l, _))) in cell.iter().zip(ls).enumerate() {
+                        let ty = if cell.len() == 1 { H / 2.0 - 7.0 } else { [4.0, 18.0][k] };
+                        b.prims.push(Prim::Text(x, ty, l, TEXT3));
+                        let t = anim.get(&format!("{name}/c"), tone_f(fmt::used_tone(v)), 160.0);
+                        let pl = self.text(&txt(v), Font::Small, Some(self.pct_w), 14.0)?.0;
+                        b.prims.push(Prim::Text(x + lw + gap, ty, pl, tone_color(TEXT1, t)));
+                    }
+                    x += lw + gap + self.pct_w;
                 }
-                x += lw + gap + self.pct_w;
             } else {
                 for (name, v) in rows {
                     put(b, &mut x, name, Font::Small, TEXT3)?;

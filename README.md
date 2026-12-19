@@ -4,6 +4,7 @@
 
 A tiny Windows widget that keeps the **remaining usage** of Claude Code, Codex CLI and Antigravity CLI on screen —
 5-hour and weekly limits (plus Claude's per-model weekly caps such as Fable), time until reset, and whether your current pace will run out before then.
+It also shows the PC's CPU, memory and GPU use.
 
 - Pure Rust + Win32 + Direct2D. No webview, no runtime
 - ~500 KB executable, ~10 MB private memory, ~0% CPU when idle
@@ -57,7 +58,7 @@ cargo build --release
 
 The menu also lets you:
 
-- Show or hide each item (Claude, Codex, Antigravity, CPU, memory). Hidden agents aren't polled
+- Show or hide each item (Claude, Codex, Antigravity, CPU, memory, GPU). Hidden agents aren't polled. GPU is the busiest engine of the GPU with the most video memory, as in Task Manager
 - Switch between % used and % remaining
 - Show only the tightest limit in the one-line / taskbar view
 - Pick the language: 한국어, English, 日本語, 中文 (defaults to the Windows display language)

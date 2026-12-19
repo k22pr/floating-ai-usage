@@ -54,7 +54,7 @@ const ID_TB_LEFT: usize = 31;
 const ID_SETTINGS: usize = 32;
 const ID_VERSION: usize = 33;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const ID_SHOW: usize = 10; // 10..=14: claude, codex, agy, cpu, mem
+const ID_SHOW: usize = 10; // 10..=15: claude, codex, agy, cpu, mem, gpu
 const ID_LANG: usize = 20; // 20..=23: i18n::ALL
 const HOTKEY_LOCK: i32 = 1;
 const T_MINUTE: usize = 1;
@@ -80,6 +80,7 @@ struct App {
     seg: Option<usize>,
     drag: Option<(POINT, POINT, bool)>, // cursor at press, window origin, moved
     cpu_prev: Option<sys::CpuTimes>,
+    gpu: Option<Option<sys::Gpu>>, // None = not looked for yet, Some(None) = no readable GPU
     pc: Pc,
 }
 
@@ -209,11 +210,16 @@ fn set_locked(hwnd: HWND, locked: bool) {
 
 impl App {
     fn pc_on(&self) -> bool {
-        self.settings.show[3] || self.settings.show[4]
+        self.settings.show[3] || self.settings.show[4] || self.settings.show[5]
     }
 
     fn pc(&self) -> Option<Pc> {
-        self.pc_on().then(|| Pc { cpu: self.settings.show[3].then_some(self.pc.cpu.flatten()), mem: self.settings.show[4].then_some(self.pc.mem).flatten() })
+        let gpu = self.settings.show[5] && !matches!(self.gpu, Some(None));
+        self.pc_on().then(|| Pc {
+            cpu: self.settings.show[3].then_some(self.pc.cpu.flatten()),
+            mem: self.settings.show[4].then_some(self.pc.mem).flatten(),
+            gpu: gpu.then_some(self.pc.gpu.flatten()),
+        })
     }
 
     /// New data or settings: recompute what is visible, resize the window to its content, repaint.
@@ -386,8 +392,19 @@ impl App {
         let cur = sys::cpu_times();
         let cpu = self.cpu_prev.map(|p| sys::cpu_pct(p, cur));
         self.cpu_prev = Some(cur);
-        let next = Pc { cpu: Some(cpu), mem: Some(sys::memory()) };
-        let key = |p: &Pc| (p.cpu.flatten().map(|c| c.round() as i32), p.mem.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))));
+        // GPU only while shown; the first sample just sets the baseline, like the CPU's
+        let gpu = match &mut self.gpu {
+            _ if !self.settings.show[5] => None,
+            Some(g) => Some(g.as_mut().and_then(|g| g.sample())),
+            None => {
+                let g = sys::Gpu::find();
+                self.gfx.gpu_name = g.as_ref().map(|g| g.name.clone()).unwrap_or_default();
+                self.gpu = Some(g);
+                Some(None)
+            }
+        };
+        let next = Pc { cpu: Some(cpu), mem: Some(sys::memory()), gpu };
+        let key = |p: &Pc| (p.cpu.flatten().map(|c| c.round() as i32), p.mem.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.gpu.flatten().map(|c| c.round() as i32));
         let changed = key(&next) != key(&self.pc);
         self.pc = next;
         if changed {
@@ -405,6 +422,7 @@ impl App {
             } else {
                 let _ = KillTimer(Some(self.main), T_PC);
                 self.cpu_prev = None;
+                self.gpu = None;
                 self.pc = Pc::default();
             }
         }
@@ -413,7 +431,7 @@ impl App {
     fn menu(&mut self, hwnd: HWND) {
         unsafe {
             let m = CreatePopupMenu().unwrap_or_default();
-            let names = ["Claude", "Codex", "Antigravity", "CPU", t(T::Memory)];
+            let names = ["Claude", "Codex", "Antigravity", "CPU", t(T::Memory), "GPU"];
             let ps = self.shared.snapshot();
             let item = |f, id, k: T| { let _ = AppendMenuW(m, f, id, &HSTRING::from(t(k))); };
             item(MF_STRING | MF_GRAYED, 0, T::MenuShow);
@@ -502,7 +520,7 @@ impl App {
                     self.settings.save();
                     let _ = self.gfx.relocale();
                 }
-                c if (ID_SHOW..ID_SHOW + 5).contains(&c) => {
+                c if (ID_SHOW..ID_SHOW + 6).contains(&c) => {
                     self.settings.show[c - ID_SHOW] ^= true;
                     self.settings.save();
                     self.shared.set_show(self.settings.show);
@@ -863,7 +881,7 @@ fn main() -> Result<()> {
             *a.borrow_mut() = Some(App {
                 gfx: Gfx::new()?, main, detail, surf: Surface::default(), surf_detail: Surface::default(), bar: None, surf_bar: ui::Layered::default(), anim: Anim::default(),
                 shared: shared.clone(), settings: settings.clone(), vis: Vec::new(), note: None, built: None, hover: false, seg: None,
-                drag: None, cpu_prev: None, pc: Pc::default(),
+                drag: None, cpu_prev: None, gpu: None, pc: Pc::default(),
             });
             Ok(())
         })?;
