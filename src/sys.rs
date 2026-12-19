@@ -1,4 +1,4 @@
-//! Whole-PC CPU, memory and GPU (spec 5.3 "PC 사용량").
+//! Whole-PC CPU, memory, GPU and network (spec 5.3 "PC 사용량").
 use std::time::Instant;
 use windows::Wdk::Graphics::Direct3D::*;
 use windows::Win32::Foundation::{FILETIME, LUID};
@@ -101,6 +101,40 @@ pub fn short_gpu(full: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(11).collect()
 }
 
+/// Bytes received and sent so far by the physical adapters that are up (no loopback, virtual or filter rows).
+pub fn net_bytes() -> Option<(u64, u64)> {
+    use windows::Win32::NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp};
+    unsafe {
+        let mut t = std::ptr::null_mut();
+        GetIfTable2(&mut t).ok().ok()?;
+        let rows = std::slice::from_raw_parts((*t).Table.as_ptr(), (*t).NumEntries as usize);
+        // flags bit 0 = HardwareInterface, bit 1 = FilterInterface (an extra row for the same NIC, would count twice)
+        let sum = rows.iter().filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 3 == 1 && r.OperStatus == IfOperStatusUp)
+            .fold((0, 0), |(i, o), r| (i + r.InOctets, o + r.OutOctets));
+        FreeMibTable(t as _);
+        Some(sum)
+    }
+}
+
+/// Bytes per second down and up between two `net_bytes` readings; a counter that went back (adapter gone) counts as 0.
+pub fn net_rate(prev: (u64, u64), cur: (u64, u64), secs: f64) -> (f64, f64) {
+    if secs <= 0.0 {
+        return (0.0, 0.0);
+    }
+    (cur.0.saturating_sub(prev.0) as f64 / secs, cur.1.saturating_sub(prev.1) as f64 / secs)
+}
+
+/// At most 4 characters, so the column never jumps: "0K"–"999K", "1.0M"–"9.9M", "10M"–"999M", then "1.0G".
+pub fn fmt_rate(bps: f64) -> String {
+    let k = bps / 1024.0;
+    match k {
+        _ if k < 999.5 => format!("{k:.0}K"),
+        _ if k < 9.95 * 1024.0 => format!("{:.1}M", k / 1024.0),
+        _ if k < 999.5 * 1024.0 => format!("{:.0}M", k / 1024.0),
+        _ => format!("{:.1}G", k / 1048576.0),
+    }
+}
+
 /// "9.8/32G": one decimal under 10 GB, whole numbers above.
 pub fn fmt_mem(used: u64, total: u64) -> String {
     let g = |b: u64| {
@@ -133,6 +167,22 @@ mod tests {
         assert_eq!(short_gpu("AMD Radeon(TM) Graphics"), "Radeon");       // nothing but brand words: keep the brand
         assert_eq!(short_gpu("NVIDIA GeForce RTX 4060 Laptop GPU"), "RTX 4060");
         assert_eq!(short_gpu("NVIDIA GeForce RTX 4080 SUPER"), "RTX 4080 S"); // fits the column like "i9-14900KS"
+    }
+    #[test] fn net_rate_per_second() {
+        assert_eq!(net_rate((1000, 500), (3048, 1524), 2.0), (1024.0, 512.0));
+        assert_eq!(net_rate((5000, 5000), (100, 100), 2.0), (0.0, 0.0)); // adapter gone: counter went back
+        assert_eq!(net_rate((0, 0), (10, 10), 0.0), (0.0, 0.0));
+    }
+    #[test] fn rate_fits_4_chars() {
+        const M: f64 = 1048576.0;
+        assert_eq!(fmt_rate(0.0), "0K");
+        assert_eq!(fmt_rate(80.0 * 1024.0), "80K");
+        assert_eq!(fmt_rate(999.0 * 1024.0), "999K");
+        assert_eq!(fmt_rate(1000.0 * 1024.0), "1.0M"); // not "1000K"
+        assert_eq!(fmt_rate(1.2 * M), "1.2M");
+        assert_eq!(fmt_rate(9.97 * M), "10M");          // not "10.0M"
+        assert_eq!(fmt_rate(120.0 * M), "120M");
+        assert_eq!(fmt_rate(1.5 * 1024.0 * M), "1.5G");
     }
     #[test] fn fmt_mem_forms() { const G: u64 = 1 << 30; assert_eq!(fmt_mem(98 * G / 10, 32 * G), "9.8/32G"); assert_eq!(fmt_mem(12 * G, 64 * G), "12/64G"); }
     #[test] fn cpu_model_short() {

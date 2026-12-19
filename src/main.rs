@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::time::Instant;
 use ui::{Anim, Built, Gfx, Hit, Kind, Pc, Surface};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -54,7 +55,7 @@ const ID_TB_LEFT: usize = 31;
 const ID_SETTINGS: usize = 32;
 const ID_VERSION: usize = 33;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const ID_SHOW: usize = 10; // 10..=15: claude, codex, agy, cpu, mem, gpu
+const ID_SHOW: usize = 10; // 10..=16: claude, codex, agy, cpu, mem, gpu, net
 const ID_LANG: usize = 20; // 20..=23: i18n::ALL
 const HOTKEY_LOCK: i32 = 1;
 const T_MINUTE: usize = 1;
@@ -81,6 +82,7 @@ struct App {
     drag: Option<(POINT, POINT, bool)>, // cursor at press, window origin, moved
     cpu_prev: Option<sys::CpuTimes>,
     gpu: Option<Option<sys::Gpu>>, // None = not looked for yet, Some(None) = no readable GPU
+    net_prev: Option<((u64, u64), Instant)>,
     pc: Pc,
 }
 
@@ -210,7 +212,7 @@ fn set_locked(hwnd: HWND, locked: bool) {
 
 impl App {
     fn pc_on(&self) -> bool {
-        self.settings.show[3] || self.settings.show[4] || self.settings.show[5]
+        self.settings.show[3..7].contains(&true)
     }
 
     fn pc(&self) -> Option<Pc> {
@@ -219,6 +221,7 @@ impl App {
             cpu: self.settings.show[3].then_some(self.pc.cpu.flatten()),
             mem: self.settings.show[4].then_some(self.pc.mem).flatten(),
             gpu: gpu.then_some(self.pc.gpu.flatten()),
+            net: self.settings.show[6].then_some(self.pc.net.flatten()),
         })
     }
 
@@ -403,8 +406,20 @@ impl App {
                 Some(None)
             }
         };
-        let next = Pc { cpu: Some(cpu), mem: Some(sys::memory()), gpu };
-        let key = |p: &Pc| (p.cpu.flatten().map(|c| c.round() as i32), p.mem.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.gpu.flatten().map(|c| c.round() as i32));
+        // network the same way: bytes since the previous sample, per second
+        let net = match sys::net_bytes().filter(|_| self.settings.show[6]) {
+            Some(cur) => {
+                let r = self.net_prev.map(|(p, at)| sys::net_rate(p, cur, at.elapsed().as_secs_f64()));
+                self.net_prev = Some((cur, Instant::now()));
+                Some(r)
+            }
+            None => {
+                self.net_prev = None;
+                None
+            }
+        };
+        let next = Pc { cpu: Some(cpu), mem: Some(sys::memory()), gpu, net };
+        let key = |p: &Pc| (p.cpu.flatten().map(|c| c.round() as i32), p.mem.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.gpu.flatten().map(|c| c.round() as i32), p.net.flatten().map(|(d, u)| [sys::fmt_rate(d), sys::fmt_rate(u)]));
         let changed = key(&next) != key(&self.pc);
         self.pc = next;
         if changed {
@@ -423,6 +438,7 @@ impl App {
                 let _ = KillTimer(Some(self.main), T_PC);
                 self.cpu_prev = None;
                 self.gpu = None;
+                self.net_prev = None;
                 self.pc = Pc::default();
             }
         }
@@ -431,7 +447,7 @@ impl App {
     fn menu(&mut self, hwnd: HWND) {
         unsafe {
             let m = CreatePopupMenu().unwrap_or_default();
-            let names = ["Claude", "Codex", "Antigravity", "CPU", t(T::Memory), "GPU"];
+            let names = ["Claude", "Codex", "Antigravity", "CPU", t(T::Memory), "GPU", t(T::Network)];
             let ps = self.shared.snapshot();
             let item = |f, id, k: T| { let _ = AppendMenuW(m, f, id, &HSTRING::from(t(k))); };
             item(MF_STRING | MF_GRAYED, 0, T::MenuShow);
@@ -520,7 +536,7 @@ impl App {
                     self.settings.save();
                     let _ = self.gfx.relocale();
                 }
-                c if (ID_SHOW..ID_SHOW + 6).contains(&c) => {
+                c if (ID_SHOW..ID_SHOW + 7).contains(&c) => {
                     self.settings.show[c - ID_SHOW] ^= true;
                     self.settings.save();
                     self.shared.set_show(self.settings.show);
@@ -881,7 +897,7 @@ fn main() -> Result<()> {
             *a.borrow_mut() = Some(App {
                 gfx: Gfx::new()?, main, detail, surf: Surface::default(), surf_detail: Surface::default(), bar: None, surf_bar: ui::Layered::default(), anim: Anim::default(),
                 shared: shared.clone(), settings: settings.clone(), vis: Vec::new(), note: None, built: None, hover: false, seg: None,
-                drag: None, cpu_prev: None, gpu: None, pc: Pc::default(),
+                drag: None, cpu_prev: None, gpu: None, net_prev: None, pc: Pc::default(),
             });
             Ok(())
         })?;

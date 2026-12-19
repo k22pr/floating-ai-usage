@@ -41,7 +41,7 @@ pub enum Hit { None, Refresh, Toggle, Seg(usize) }
 
 /// PC usage shown in the PC section; `None` fields are turned off.
 #[derive(Clone, Copy, PartialEq, Default)]
-pub struct Pc { pub cpu: Option<Option<f32>>, pub mem: Option<(u64, u64)>, pub gpu: Option<Option<f32>> } // Some(None) = first sample pending
+pub struct Pc { pub cpu: Option<Option<f32>>, pub mem: Option<(u64, u64)>, pub gpu: Option<Option<f32>>, pub net: Option<Option<(f64, f64)>> } // Some(None) = first sample pending; net = bytes/s down, up
 
 pub enum Kind<'a> {
     Main { view: View, ps: &'a [ProviderUsage], pc: Option<Pc>, note: Option<&'static str> },
@@ -97,6 +97,7 @@ pub struct Gfx {
     typo: IDWriteTypography,
     fonts: [IDWriteTextFormat; 4],
     pct_w: f32, // width of "100%" at 13 DIP, reserved in the one-line view
+    rate_w: f32, // width of "999K", the widest network rate
     pub used: bool, // show % used instead of % remaining (Settings::show_used)
     pub lowest: bool, // line view: one gauge per agent (Settings::lowest_only)
     pub compact: bool, // taskbar: no agent names, no window labels, tighter padding, no toggle button
@@ -129,6 +130,11 @@ fn tone_color(base: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
     if t <= 1.0 { lerp(base, WARN, t) } else { lerp(WARN, CRIT, t - 1.0) }
 }
 
+/// Down and up rate as shown ("80K"), or dashes while the first sample is pending.
+fn rates(net: Option<(f64, f64)>) -> [String; 2] {
+    net.map_or(["–".into(), "–".into()], |(d, u)| [sys::fmt_rate(d), sys::fmt_rate(u)])
+}
+
 fn icon_index(id: &str) -> usize {
     match id { "claude" => 0, "codex" => 1, _ => 2 }
 }
@@ -155,8 +161,9 @@ impl Gfx {
             let pick = |a: &str, b: &str| { let a = HSTRING::from(a); if has(&a) { a } else { HSTRING::from(b) } };
             let fam = [pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets")];
             let fonts = make_fonts(&dw, &fam)?;
-            let mut g = Gfx { d2d, dw, typo, fonts, fam, pct_w: 0.0, used: false, lowest: false, compact: false, cpu_name: sys::cpu_name(), gpu_name: String::new() };
+            let mut g = Gfx { d2d, dw, typo, fonts, fam, pct_w: 0.0, rate_w: 0.0, used: false, lowest: false, compact: false, cpu_name: sys::cpu_name(), gpu_name: String::new() };
             g.pct_w = g.text("100%", Font::Body, None, 20.0)?.1.ceil();
+            g.rate_w = g.text("999K", Font::Body, None, 20.0)?.1.ceil();
             Ok(g)
         }
     }
@@ -333,6 +340,18 @@ impl Gfx {
                 self.row_cells(b, anim, "gpu", y, "GPU", v, fmt::used_tone(v), Some(&self.gpu_name).filter(|n| !n.is_empty()).map(|n| n.as_str()), None, false, true)?;
                 y += 24.0;
             }
+            if let Some(net) = pc.net {
+                let (l, _) = self.text(i18n::t(T::Network), Font::Small, None, 24.0)?;
+                b.prims.push(Prim::Text(40.0, y, l, TEXT2));
+                // down in the gauge column, up in the % column: both start at a fixed x, so nothing shifts
+                for ((arrow, s), x) in ["↓", "↑"].into_iter().zip(rates(net)).zip([136.0, 220.0]) {
+                    let (l, w) = self.text(arrow, Font::Small, None, 24.0)?;
+                    b.prims.push(Prim::Text(x, y, l, TEXT3));
+                    let s = if s == "–" { s } else { format!("{s}B/s") };
+                    b.prims.push(Prim::Text(x + w + 4.0, y, self.text(&s, Font::Body, None, 24.0)?.0, TEXT1));
+                }
+                y += 24.0;
+            }
         }
         // footer: "updated n minutes ago" + refresh / toggle buttons (visible on hover)
         Self::divider_h(b, y + 8.0);
@@ -404,7 +423,7 @@ impl Gfx {
             }
             b.hits.push((rect(start - pad, 0.0, x - start + 2.0 * pad, H), Hit::Seg(i)));
         }
-        if let Some(pc) = pc.filter(|pc| pc.cpu.is_some() || pc.mem.is_some() || pc.gpu.is_some()) {
+        if let Some(pc) = pc.filter(|pc| pc.cpu.is_some() || pc.mem.is_some() || pc.gpu.is_some() || pc.net.is_some()) {
             sep(b, &mut x, &mut first);
             let mem = pc.mem.map(|(u, t)| u as f32 * 100.0 / t.max(1) as f32);
             let rows: Vec<_> = [("CPU", pc.cpu.map(|c| c.unwrap_or(f32::NAN))), ("MEM", mem), ("GPU", pc.gpu.map(|c| c.unwrap_or(f32::NAN)))].into_iter().filter_map(|(n, v)| v.map(|v| (n, v))).collect();
@@ -426,6 +445,18 @@ impl Gfx {
                     }
                     x += lw + gap + self.pct_w;
                 }
+                // network: down over up, in its own cell
+                if let Some(net) = pc.net {
+                    if !rows.is_empty() {
+                        x += 8.0;
+                    }
+                    let lw = self.text("↓", Font::Small, None, 14.0)?.1;
+                    for ((arrow, s), ty) in ["↓", "↑"].into_iter().zip(rates(net)).zip([4.0, 18.0]) {
+                        b.prims.push(Prim::Text(x, ty, self.text(arrow, Font::Small, None, 14.0)?.0, TEXT3));
+                        b.prims.push(Prim::Text(x + lw + gap, ty, self.text(&s, Font::Small, Some(self.rate_w), 14.0)?.0, TEXT1));
+                    }
+                    x += lw + gap + self.rate_w;
+                }
             } else {
                 for (name, v) in rows {
                     put(b, &mut x, name, Font::Small, TEXT3)?;
@@ -433,6 +464,16 @@ impl Gfx {
                     let t = anim.get(&format!("{name}/c"), tone_f(fmt::used_tone(v)), 160.0);
                     b.prims.push(Prim::Text(x, 0.0, pct(&txt(v))?, tone_color(TEXT1, t)));
                     x += self.pct_w + 8.0;
+                }
+                if let Some(net) = pc.net {
+                    put(b, &mut x, "NET", Font::Small, TEXT3)?;
+                    for (arrow, s) in ["↓", "↑"].into_iter().zip(rates(net)) {
+                        x += gap;
+                        put(b, &mut x, arrow, Font::Small, TEXT3)?;
+                        b.prims.push(Prim::Text(x, 0.0, self.text(&s, Font::Body, Some(self.rate_w), H)?.0, TEXT1));
+                        x += self.rate_w;
+                    }
+                    x += 8.0;
                 }
                 x -= 8.0;
             }
