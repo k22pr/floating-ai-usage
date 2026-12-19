@@ -64,6 +64,7 @@ The menu also lets you:
 - Start with Windows, and hide the widget from screen sharing and captures
 - **Show in taskbar**: puts a compact one-line view inside the taskbar, left of the tray, or at the taskbar's left end when its icons are centred
 - **Auto-update** (on by default): once a day it checks this repo's latest release; a newer exe is downloaded, checked, swapped in and restarted
+- Click the version line (`v… · Check for updates`) to check right away, auto-update on or off
 
 > [!NOTE]
 > Taskbar mode attaches a child window to the Windows taskbar, which is undocumented and may break with a Windows update.

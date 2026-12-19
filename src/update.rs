@@ -26,6 +26,7 @@ const PUBKEY: [u8; 64] = [
 pub static ENABLED: AtomicBool = AtomicBool::new(true);
 /// SHA-256 of the exe staged as `.new`, re-checked right before the swap.
 static STAGED: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+static CHECKING: Mutex<()> = Mutex::new(()); // the daily check and a menu check never stage at once
 
 /// "v0.4.0" newer than "0.3.0"? Numeric, dot by dot; anything unparsable is not newer.
 pub fn newer(tag: &str, current: &str) -> bool {
@@ -112,18 +113,20 @@ pub fn exe_path() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
-/// One check: Some(tag) when a newer, verified exe has been staged next to ours as `<exe>.new`.
-fn check() -> Option<String> {
+/// One check: Some(Some(tag)) when a newer, verified exe has been staged next to ours as `<exe>.new`,
+/// Some(None) when this is the latest release, None when the check failed.
+fn check() -> Option<Option<String>> {
+    let _one = CHECKING.lock().ok()?;
     let ua = format!("User-Agent: floating-ai-usage/{}\r\nAccept: application/vnd.github+json\r\n", env!("CARGO_PKG_VERSION"));
     let (code, body, ..) = http::get_public("api.github.com", REPO, &ua, 1024 * 1024).ok()?;
     let (tag, exe_url, sha_url, sig_url) = (code == 200).then(|| parse_release(&String::from_utf8_lossy(&body))).flatten()?;
     if !newer(&tag, env!("CARGO_PKG_VERSION")) {
-        return None;
+        return Some(None);
     }
     let want = expected_sha(&String::from_utf8_lossy(&fetch(&sha_url, 4096)?))?;
     // the release is this very exe (a tag pushed without bumping Cargo.toml): don't loop download → restart
     if std::fs::read(exe_path()?).is_ok_and(|me| hex(&sha256(&me)) == want) {
-        return None;
+        return Some(None);
     }
     let sig = unhex(&String::from_utf8_lossy(&fetch(&sig_url, 4096)?))?;
     let exe = fetch(&exe_url, EXE_MAX)?;
@@ -133,7 +136,12 @@ fn check() -> Option<String> {
     }
     std::fs::write(exe_path()?.with_extension("exe.new"), &exe).ok()?;
     *STAGED.lock().ok()? = Some(digest);
-    Some(tag)
+    Some(Some(tag))
+}
+
+/// Menu "check now": runs one check off the UI thread, whether or not auto-update is on.
+pub fn check_now(done: impl FnOnce(Option<Option<String>>) + Send + 'static) {
+    std::thread::spawn(move || done(check()));
 }
 
 /// Background checker: a minute after start, then every 24 h. `ready` runs once an update is staged.
@@ -141,7 +149,7 @@ pub fn start(ready: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(60));
         loop {
-            if ENABLED.load(Ordering::Relaxed) && check().is_some() {
+            if ENABLED.load(Ordering::Relaxed) && check().flatten().is_some() {
                 return ready();
             }
             std::thread::sleep(Duration::from_secs(24 * 3600));

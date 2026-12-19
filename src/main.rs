@@ -52,6 +52,7 @@ const ID_UPDATE: usize = 9;
 const ID_LOWEST: usize = 30;
 const ID_TB_LEFT: usize = 31;
 const ID_SETTINGS: usize = 32;
+const ID_VERSION: usize = 33;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ID_SHOW: usize = 10; // 10..=14: claude, codex, agy, cpu, mem
 const ID_LANG: usize = 20; // 20..=23: i18n::ALL
@@ -133,6 +134,18 @@ fn create_window(ex_style: WINDOW_EX_STYLE) -> Result<HWND> {
         SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
         Ok(hwnd)
     }
+}
+
+/// A Windows notification from the tray icon.
+fn notify(hwnd: HWND, text: &str) {
+    let mut nid = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, uFlags: NIF_INFO, dwInfoFlags: NIIF_INFO, ..Default::default() };
+    for (d, s) in nid.szInfo.iter_mut().take(255).zip(text.encode_utf16()) {
+        *d = s;
+    }
+    for (d, s) in nid.szInfoTitle.iter_mut().take(63).zip(t(T::AppName).encode_utf16()) {
+        *d = s;
+    }
+    unsafe { let _ = Shell_NotifyIconW(NIM_MODIFY, &nid); }
 }
 
 fn tray(hwnd: HWND, msg: NOTIFY_ICON_MESSAGE, tip: &str) {
@@ -430,7 +443,7 @@ impl App {
             item(MF_STRING, ID_SETTINGS, T::OpenSettings);
             item(MF_POPUP, langs.0 as usize, T::Language); // the parent menu owns and destroys the submenu
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, &HSTRING::from(concat!("v", env!("CARGO_PKG_VERSION"))));
+            let _ = AppendMenuW(m, MF_STRING, ID_VERSION, &HSTRING::from(format!("v{} · {}", env!("CARGO_PKG_VERSION"), t(T::CheckUpdate))));
             item(MF_STRING, ID_QUIT, T::Quit);
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -455,6 +468,13 @@ impl App {
                     self.settings.save();
                 }
                 ID_SETTINGS => open_settings(&self.settings),
+                ID_VERSION => {
+                    let h = self.main.0 as isize;
+                    update::check_now(move |r| {
+                        let wp = match r { Some(Some(_)) => 1, Some(None) => 2, None => 3 };
+                        let _ = PostMessageW(Some(HWND(h as _)), WM_APP_UPDATE, WPARAM(wp), LPARAM(0));
+                    });
+                }
                 ID_TB_LEFT => {
                     self.settings.taskbar_left ^= true;
                     self.settings.save();
@@ -640,9 +660,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             // DWM draws system backdrops only on active frames; claim "active" forever so Acrylic stays on.
             WM_NCACTIVATE => DefWindowProcW(hwnd, msg, WPARAM(1), lp),
+            // wp: 0 daily check staged an update, 1 menu check staged one, 2 menu check: latest, 3 menu check failed
+            WM_APP_UPDATE if wp.0 >= 2 => {
+                notify(hwnd, t(if wp.0 == 2 { T::UpToDate } else { T::UpdateFailed }));
+                LRESULT(0)
+            }
             WM_APP_UPDATE => {
                 // swap in the staged exe and start it; it waits for this copy's single-instance mutex to go
-                if update::ENABLED.load(Ordering::Relaxed)
+                if (wp.0 == 1 || update::ENABLED.load(Ordering::Relaxed))
                     && let Some(exe) = update::swap()
                     && std::process::Command::new(exe).arg("--after-update").spawn().is_ok()
                 {
