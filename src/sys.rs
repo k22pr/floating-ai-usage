@@ -50,7 +50,7 @@ pub fn short_cpu(full: &str) -> String {
 
 /// The GPU with the most dedicated memory (the discrete one on a laptop), sampled like Task Manager:
 /// the busiest engine's share of the time since the last sample. Kernel counters, no driver loaded.
-pub struct Gpu { luid: LUID, nodes: u32, prev: Vec<i64>, at: Instant, pub name: String }
+pub struct Gpu { luid: LUID, nodes: u32, segs: u32, vram: u64, prev: Vec<i64>, at: Instant, pub name: String }
 
 impl Gpu {
     pub fn find() -> Option<Gpu> {
@@ -60,9 +60,9 @@ impl Gpu {
             .filter(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
             .max_by_key(|d| d.DedicatedVideoMemory)?;
         let q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_ADAPTER, AdapterLuid: best.AdapterLuid, ..Default::default() };
-        let nodes = unsafe { D3DKMTQueryStatistics(&q).is_ok().then_some(q.QueryResult.AdapterInformation.NodeCount)? };
+        let (nodes, segs) = unsafe { D3DKMTQueryStatistics(&q).is_ok().then_some((q.QueryResult.AdapterInformation.NodeCount, q.QueryResult.AdapterInformation.NbSegments))? };
         let name = String::from_utf16_lossy(&best.Description[..best.Description.iter().position(|&c| c == 0).unwrap_or(0)]);
-        let mut g = Gpu { luid: best.AdapterLuid, nodes, prev: Vec::new(), at: Instant::now(), name: short_gpu(&name) };
+        let mut g = Gpu { luid: best.AdapterLuid, nodes, segs, vram: best.DedicatedVideoMemory as u64, prev: Vec::new(), at: Instant::now(), name: short_gpu(&name) };
         g.prev = g.times()?;
         Some(g)
     }
@@ -74,6 +74,18 @@ impl Gpu {
         let pct = gpu_pct(&self.prev, &cur, dt);
         (self.prev, self.at) = (cur, Instant::now());
         Some(pct)
+    }
+
+    /// Dedicated video memory (used, total) bytes, as Task Manager counts it: resident bytes of the
+    /// on-card segments (aperture segments are shared system memory). None on an integrated GPU (no own memory).
+    pub fn vram(&self) -> Option<(u64, u64)> {
+        let used = (0..self.segs).filter_map(|s| unsafe {
+            let mut q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_SEGMENT, AdapterLuid: self.luid, ..Default::default() };
+            q.Anonymous.QuerySegment.SegmentId = s;
+            let i = D3DKMTQueryStatistics(&q).is_ok().then_some(q.QueryResult.SegmentInformation)?;
+            (i.Aperture == 0).then_some(i.BytesResident)
+        }).sum();
+        (self.vram >= 256 << 20).then_some((used, self.vram))
     }
 
     /// Each engine's total running time, in 100 ns.

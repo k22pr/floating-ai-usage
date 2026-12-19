@@ -41,7 +41,7 @@ pub enum Hit { None, Refresh, Toggle, Seg(usize) }
 
 /// PC usage shown in the PC section; `None` fields are turned off.
 #[derive(Clone, Copy, PartialEq, Default)]
-pub struct Pc { pub cpu: Option<Option<f32>>, pub mem: Option<(u64, u64)>, pub gpu: Option<Option<f32>>, pub net: Option<Option<(f64, f64)>> } // Some(None) = first sample pending; net = bytes/s down, up
+pub struct Pc { pub cpu: Option<Option<f32>>, pub mem: Option<(u64, u64)>, pub gpu: Option<Option<f32>>, pub vram: Option<(u64, u64)>, pub net: Option<Option<(f64, f64)>> } // Some(None) = first sample pending; net = bytes/s down, up
 
 pub enum Kind<'a> {
     Main { view: View, ps: &'a [ProviderUsage], pc: Option<Pc>, note: Option<&'static str> },
@@ -340,6 +340,11 @@ impl Gfx {
                 self.row_cells(b, anim, "gpu", y, "GPU", v, fmt::used_tone(v), Some(&self.gpu_name).filter(|n| !n.is_empty()).map(|n| n.as_str()), None, false, true)?;
                 y += 24.0;
             }
+            if let Some((used, total)) = pc.vram {
+                let v = used as f32 * 100.0 / total.max(1) as f32;
+                self.row_cells(b, anim, "vram", y, "VRAM", v, fmt::used_tone(v), Some(&sys::fmt_mem(used, total)), None, false, true)?;
+                y += 24.0;
+            }
             if let Some(net) = pc.net {
                 let (l, _) = self.text(i18n::t(T::Network), Font::Small, None, 24.0)?;
                 b.prims.push(Prim::Text(40.0, y, l, TEXT2));
@@ -423,13 +428,14 @@ impl Gfx {
             }
             b.hits.push((rect(start - pad, 0.0, x - start + 2.0 * pad, H), Hit::Seg(i)));
         }
-        if let Some(pc) = pc.filter(|pc| pc.cpu.is_some() || pc.mem.is_some() || pc.gpu.is_some() || pc.net.is_some()) {
+        if let Some(pc) = pc.filter(|pc| pc.cpu.is_some() || pc.mem.is_some() || pc.gpu.is_some() || pc.vram.is_some() || pc.net.is_some()) {
             sep(b, &mut x, &mut first);
-            let mem = pc.mem.map(|(u, t)| u as f32 * 100.0 / t.max(1) as f32);
-            let rows: Vec<_> = [("CPU", pc.cpu.map(|c| c.unwrap_or(f32::NAN))), ("MEM", mem), ("GPU", pc.gpu.map(|c| c.unwrap_or(f32::NAN)))].into_iter().filter_map(|(n, v)| v.map(|v| (n, v))).collect();
+            let share = |m: Option<(u64, u64)>| m.map(|(u, t)| u as f32 * 100.0 / t.max(1) as f32);
+            let (mem, vram) = (share(pc.mem), share(pc.vram));
+            let rows: Vec<_> = [("CPU", pc.cpu.map(|c| c.unwrap_or(f32::NAN))), ("MEM", mem), ("GPU", pc.gpu.map(|c| c.unwrap_or(f32::NAN))), ("VRAM", vram)].into_iter().filter_map(|(n, v)| v.map(|v| (n, v))).collect();
             let txt = |v: f32| if v.is_nan() { "–".to_string() } else { format!("{}%", v.round()) };
             if self.compact {
-                // taskbar: two per cell, one over the other (CPU over MEM, then GPU), labels in one column, % right-aligned
+                // taskbar: two per cell, one over the other (CPU over MEM, GPU over VRAM), labels in one column, % right-aligned
                 for (c, cell) in rows.chunks(2).enumerate() {
                     if c > 0 {
                         x += 8.0;

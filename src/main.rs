@@ -221,6 +221,7 @@ impl App {
             cpu: self.settings.show[3].then_some(self.pc.cpu.flatten()),
             mem: self.settings.show[4].then_some(self.pc.mem).flatten(),
             gpu: gpu.then_some(self.pc.gpu.flatten()),
+            vram: self.pc.vram.filter(|_| gpu),
             net: self.settings.show[6].then_some(self.pc.net.flatten()),
         })
     }
@@ -418,8 +419,9 @@ impl App {
                 None
             }
         };
-        let next = Pc { cpu: Some(cpu), mem: Some(sys::memory()), gpu, net };
-        let key = |p: &Pc| (p.cpu.flatten().map(|c| c.round() as i32), p.mem.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.gpu.flatten().map(|c| c.round() as i32), p.net.flatten().map(|(d, u)| [sys::fmt_rate(d), sys::fmt_rate(u)]));
+        let vram = self.gpu.as_ref().and_then(|g| g.as_ref()).filter(|_| self.settings.show[5]).and_then(|g| g.vram());
+        let next = Pc { cpu: Some(cpu), mem: Some(sys::memory()), gpu, vram, net };
+        let key = |p: &Pc| (p.cpu.flatten().map(|c| c.round() as i32), p.mem.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.gpu.flatten().map(|c| c.round() as i32), p.vram.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.net.flatten().map(|(d, u)| [sys::fmt_rate(d), sys::fmt_rate(u)]));
         let changed = key(&next) != key(&self.pc);
         self.pc = next;
         if changed {
