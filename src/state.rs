@@ -32,7 +32,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, lowest_only: false, interval_min: [15, 5, 5], show: [true; 7], taskbar: false, taskbar_left: false, auto_update: true, lang: None }
+        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, lowest_only: false, interval_min: [15, 5, 5], show: [true, true, true, true, true, false, false], taskbar: false, taskbar_left: false, auto_update: true, lang: None }
     }
 }
 
@@ -70,7 +70,7 @@ impl Settings {
         }
         if let Some(Ok(v)) = o.get("show").map(Vec::<bool>::deserialize) {
             if (5..=7).contains(&v.len()) {
-                s.show[..v.len()].copy_from_slice(&v); // older files lack the newer rows (GPU, network): those stay on
+                s.show[..v.len()].copy_from_slice(&v); // older files lack the newer rows (GPU, network): those keep their default, off
             }
         }
         take(&o, "show_used", &mut s.show_used);
@@ -363,7 +363,7 @@ mod tests {
         let ps = [p("claude"), p("codex"), p("agy")];
         assert_eq!(visible(&ps, &[true, false, true, true, true, true, true]).iter().map(|p| p.id).collect::<Vec<_>>(), ["claude", "agy"]);
     }
-    #[test] fn old_settings_file_shows_everything() { let s = Settings::parse(br#"{"view":"line"}"#); assert_eq!(s.show, [true; 7]); }
+    #[test] fn old_settings_file_uses_default_show() { let s = Settings::parse(br#"{"view":"line"}"#); assert_eq!(s.show, Settings::default().show); }
     #[test] fn top_right_inset() {
         assert_eq!(top_right((0, 0, 1920, 1040), (344, 200), 1.0), (1920 - 344 - 24, 24));
         assert_eq!(top_right((0, 0, 3840, 2080), (688, 400), 2.0), (3840 - 688 - 48, 48)); // inset scales with DPI
@@ -381,7 +381,7 @@ mod tests {
         let s = Settings::parse(br#"{"view":"line","pos":[10,20],"locked":true,"interval_min":"oops","show":[true,false]}"#);
         assert_eq!((s.view, s.pos, s.locked), (View::Line, Some((10, 20)), true));
         assert_eq!(s.interval_min, [15, 5, 5]); // bad value → its own default
-        assert_eq!(s.show, [true; 7]);           // wrong length → default
+        assert_eq!(s.show, Settings::default().show); // wrong length → default
         assert_eq!(Settings::parse(b"not json").view, View::List);
     }
     #[test] fn signals_accumulate() {
@@ -402,12 +402,12 @@ mod tests {
         assert!(Settings::parse(br#"{"show_used":true}"#).show_used);
     }
     #[test] fn show_gains_gpu() {
-        assert_eq!(Settings::default().show, [true; 7]);
-        // a v0.5.6 file has 5 entries: keep them, GPU on
-        assert_eq!(Settings::parse(br#"{"show":[true,false,true,false,true]}"#).show, [true, false, true, false, true, true, true]);
+        assert_eq!(Settings::default().show, [true, true, true, true, true, false, false]); // PC: only CPU and memory
+        // a v0.5.6 file has 5 entries: keep them, GPU off
+        assert_eq!(Settings::parse(br#"{"show":[true,false,true,false,true]}"#).show, [true, false, true, false, true, false, false]); // newer rows stay off
         assert!(!Settings::parse(br#"{"show":[true,true,true,true,true,false]}"#).show[5]);
-        // a v0.5.7 file has 6 entries: keep them, network on
-        assert_eq!(Settings::parse(br#"{"show":[true,true,true,true,true,false]}"#).show[6], true);
+        // a v0.5.7 file has 6 entries: keep them, network off
+        assert!(Settings::parse(br#"{"show":[true,true,true,true,true,true]}"#).show[5]); // GPU turned on in v0.5.7 stays on
         assert!(!Settings::parse(br#"{"show":[true,true,true,true,true,true,false]}"#).show[6]);
     }
     #[test] fn lowest_only_saved() {

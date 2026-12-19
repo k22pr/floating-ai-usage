@@ -58,7 +58,7 @@ cargo build --release
 
 The menu also lets you:
 
-- Show or hide each item (Claude, Codex, Antigravity, CPU, memory, GPU, network). Hidden agents aren't polled. GPU is the busiest engine of the GPU with the most video memory, as in Task Manager, with its dedicated video memory (VRAM) under it. Network is download and upload per second over the physical adapters
+- Show or hide each item (Claude, Codex, Antigravity, CPU, memory, GPU, network; GPU and network start off). Hidden agents aren't polled. GPU is the busiest engine of the GPU with the most video memory, as in Task Manager, with its dedicated video memory (VRAM) under it. Network is download and upload per second over the physical adapters
 - Switch between % used and % remaining
 - Show only the tightest limit in the one-line / taskbar view
 - Pick the language: 한국어, English, 日本語, 中文 (defaults to the Windows display language)
