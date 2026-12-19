@@ -62,14 +62,14 @@ The menu also lets you:
 - Show only the tightest limit in the one-line / taskbar view
 - Pick the language: 한국어, English, 日本語, 中文 (defaults to the Windows display language)
 - Start with Windows, and hide the widget from screen sharing and captures
-- **Show in taskbar**: puts a compact one-line view inside the taskbar, left of the tray
+- **Show in taskbar**: puts a compact one-line view inside the taskbar, left of the tray, or at the taskbar's left end when its icons are centred
 - **Auto-update** (on by default): once a day it checks this repo's latest release; a newer exe is downloaded, checked, swapped in and restarted
 
 > [!NOTE]
 > Taskbar mode attaches a child window to the Windows taskbar, which is undocumented and may break with a Windows update.
 > It only uses the primary monitor's taskbar, and dragging, lock and hide-from-sharing don't apply there.
 
-Settings live in `%APPDATA%\ai-usage\settings.json`. `interval_min` sets the poll interval in minutes for Claude, Codex and Antigravity (default `[15, 5, 15]`, minimum `[2, 2, 10]`, `0` = manual refresh only).
+Settings live in `%APPDATA%\ai-usage\settings.json` (menu → Open settings file); edits take effect after a restart. `interval_min` sets the poll interval in minutes for Claude, Codex and Antigravity (default `[15, 5, 15]`, minimum `[2, 2, 10]`, `0` = manual refresh only).
 
 If the widget is gone, `%APPDATA%\ai-usage\exit.log` says why: one line per start and per exit (menu, update, a program closing it, Windows shutdown). A start with no exit line before it means the process was killed.
 

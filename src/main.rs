@@ -50,6 +50,8 @@ const ID_USED: usize = 7;
 const ID_TASKBAR: usize = 8;
 const ID_UPDATE: usize = 9;
 const ID_LOWEST: usize = 30;
+const ID_TB_LEFT: usize = 31;
+const ID_SETTINGS: usize = 32;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ID_SHOW: usize = 10; // 10..=14: claude, codex, agy, cpu, mem
 const ID_LANG: usize = 20; // 20..=23: i18n::ALL
@@ -259,15 +261,15 @@ impl App {
         }
     }
 
-    /// Inside the taskbar, just left of the tray, on top of Explorer's own children. `size` None keeps the current size.
+    /// Inside the taskbar, just left of the tray (or at its left end), on top of Explorer's own children. `size` None keeps the current size.
     fn place_bar(&self, size: Option<(i32, i32)>) {
         let Some(bar) = self.bar else { return };
         let r = window_rect(bar);
         let size = size.unwrap_or((r.right - r.left, r.bottom - r.top));
-        let Some((tb, tray_left, tasks_right)) = taskbar_layout() else { return };
+        let Some((tb, tray_left, tasks)) = taskbar_layout() else { return };
         let gap = (8.0 * scale(bar)).round() as i32;
         unsafe {
-            match state::taskbar_slot((tb.left, tb.top, tb.right, tb.bottom), tray_left, tasks_right, size, gap) {
+            match state::taskbar_slot((tb.left, tb.top, tb.right, tb.bottom), tray_left, tasks, size, gap, self.settings.taskbar_left) {
                 Some((x, y)) => { let _ = SetWindowPos(bar, Some(HWND_TOP), x, y, size.0, size.1, SWP_NOACTIVATE); }
                 // no room: park it outside the taskbar (clipped, takes no clicks); not SW_HIDE, the tray toggle keys off visibility
                 None => { let _ = SetWindowPos(bar, None, -size.0 - 1, 0, size.0, size.1, SWP_NOZORDER | SWP_NOACTIVATE); }
@@ -419,11 +421,13 @@ impl App {
             item(check(self.settings.lowest_only), ID_LOWEST, T::LowestOnly);
             item(check(self.settings.capture_hidden) | off, ID_CAPTURE, T::HideCapture);
             item(check(self.bar.is_some()), ID_TASKBAR, T::Taskbar);
+            item(check(self.settings.taskbar_left) | if self.bar.is_some() { MENU_ITEM_FLAGS(0) } else { MF_GRAYED }, ID_TB_LEFT, T::TaskbarLeft);
             item(check(self.settings.auto_update), ID_UPDATE, T::AutoUpdate);
             let langs = CreatePopupMenu().unwrap_or_default();
             for (i, l) in i18n::ALL.into_iter().enumerate() {
                 let _ = AppendMenuW(langs, check(l == i18n::get()), ID_LANG + i, &HSTRING::from(l.native()));
             }
+            item(MF_STRING, ID_SETTINGS, T::OpenSettings);
             item(MF_POPUP, langs.0 as usize, T::Language); // the parent menu owns and destroys the submenu
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, &HSTRING::from(concat!("v", env!("CARGO_PKG_VERSION"))));
@@ -449,6 +453,12 @@ impl App {
                 ID_TASKBAR => {
                     self.set_taskbar(self.bar.is_none());
                     self.settings.save();
+                }
+                ID_SETTINGS => open_settings(&self.settings),
+                ID_TB_LEFT => {
+                    self.settings.taskbar_left ^= true;
+                    self.settings.save();
+                    self.place_bar(None);
                 }
                 ID_LOWEST => {
                     self.settings.lowest_only ^= true;
@@ -565,14 +575,37 @@ fn create_bar() -> Option<HWND> {
     }
 }
 
-/// Primary taskbar's screen rect, the tray's left edge and the task buttons' right edge.
-fn taskbar_layout() -> Option<(RECT, i32, i32)> {
+/// Primary taskbar's screen rect, the tray's left edge and the task buttons' (left, right) edges; the left
+/// edge is the Start button's, which Windows 11 keeps as a hidden window where its XAML button is drawn.
+fn taskbar_layout() -> Option<(RECT, i32, (i32, i32))> {
     unsafe {
         let tb = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
         let tray = FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), None).ok()?;
         let r = window_rect(tb);
-        let tasks = FindWindowExW(Some(tb), None, w!("MSTaskSwWClass"), None).ok().map_or(r.left, |h| window_rect(h).right);
-        Some((r, window_rect(tray).left, tasks))
+        let tasks = FindWindowExW(Some(tb), None, w!("MSTaskSwWClass"), None).ok().map(window_rect);
+        let start = FindWindowExW(Some(tb), None, w!("Start"), None).ok().map(|h| window_rect(h).left);
+        let left = start.or(tasks.map(|t| t.left)).unwrap_or(r.left);
+        Some((r, window_rect(tray).left, (left, tasks.map_or(r.left, |t| t.right))))
+    }
+}
+
+/// Opens settings.json with its associated app, or Notepad when .json has none. Read at start only.
+fn open_settings(s: &Settings) {
+    let p = state::app_dir().join("settings.json");
+    if !p.exists() {
+        s.save();
+    }
+    let p = HSTRING::from(p.as_os_str());
+    unsafe {
+        // the app registered for .json, started directly: ShellExecute on the file shows the "open with" picker
+        // when the user never picked a default, even with an editor registered. None found → Notepad.
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_EXECUTABLE, w!(".json"), w!("open"), Some(PWSTR(buf.as_mut_ptr())), &mut n).is_ok();
+        let quoted = HSTRING::from(format!("\"{p}\""));
+        if !ok || ShellExecuteW(None, w!("open"), PCWSTR(buf.as_ptr()), &quoted, None, SW_SHOWNORMAL).0 as isize <= 32 {
+            ShellExecuteW(None, w!("open"), w!("notepad.exe"), &quoted, None, SW_SHOWNORMAL);
+        }
     }
 }
 

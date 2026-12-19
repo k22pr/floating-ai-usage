@@ -25,13 +25,14 @@ pub struct Settings {
     pub interval_min: [u32; 3], // claude, codex, agy
     pub show: [bool; 5],        // claude, codex, agy, cpu, mem
     pub taskbar: bool,          // live inside the taskbar instead of floating
+    pub taskbar_left: bool,     // taskbar: at its left end instead of next to the tray
     pub auto_update: bool,      // install new GitHub releases by itself
     pub lang: Option<String>,   // "ko" | "en" | "ja" | "zh"; None = Windows display language
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, lowest_only: false, interval_min: [15, 5, 15], show: [true; 5], taskbar: false, auto_update: true, lang: None }
+        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, lowest_only: false, interval_min: [15, 5, 15], show: [true; 5], taskbar: false, taskbar_left: false, auto_update: true, lang: None }
     }
 }
 
@@ -68,6 +69,7 @@ impl Settings {
         take(&o, "lowest_only", &mut s.lowest_only);
         take(&o, "lang", &mut s.lang);
         take(&o, "taskbar", &mut s.taskbar);
+        take(&o, "taskbar_left", &mut s.taskbar_left);
         take(&o, "auto_update", &mut s.auto_update);
         s
     }
@@ -153,11 +155,16 @@ pub fn top_right(work: (i32, i32, i32, i32), size: (i32, i32), scale: f32) -> (i
     (work.2 - size.0 - inset, work.1 + inset)
 }
 
-/// Where the bar sits inside the taskbar (screen rect `tb`), in taskbar client coords: right edge `gap` left of
-/// the tray, centred vertically. None if it would run into the task buttons.
-pub fn taskbar_slot(tb: (i32, i32, i32, i32), tray_left: i32, tasks_right: i32, (w, h): (i32, i32), gap: i32) -> Option<(i32, i32)> {
+/// Where the bar sits inside the taskbar (screen rect `tb`), in taskbar client coords, centred vertically:
+/// `left` puts it at the taskbar's left end if it fits before the task buttons (`tasks` = their left, right);
+/// otherwise its right edge sits `gap` left of the tray. None if it would run into the task buttons.
+pub fn taskbar_slot(tb: (i32, i32, i32, i32), tray_left: i32, tasks: (i32, i32), (w, h): (i32, i32), gap: i32, left: bool) -> Option<(i32, i32)> {
+    let y = (tb.3 - tb.1 - h) / 2;
+    if left && tb.0 + gap + w + gap <= tasks.0 {
+        return Some((gap, y));
+    }
     let x = tray_left - gap - w;
-    (x >= tasks_right + gap).then_some((x - tb.0, (tb.3 - tb.1 - h) / 2))
+    (x >= tasks.1 + gap).then_some((x - tb.0, y))
 }
 
 // Pending wake-up reasons, OR-ed together so none is lost while a fetch runs.
@@ -395,10 +402,19 @@ mod tests {
     #[test] fn taskbar_slot_left_of_tray() {
         let tb = (0, 1392, 5120, 1440); // 48 px taskbar, screen coords
         // right edge 8 px left of the tray, centred vertically; result in taskbar client coords
-        assert_eq!(taskbar_slot(tb, 4882, 2693, (584, 36), 8), Some((4882 - 8 - 584, 6)));
+        assert_eq!(taskbar_slot(tb, 4882, (1988, 2693), (584, 36), 8, false), Some((4882 - 8 - 584, 6)));
         // would run into the task buttons → no slot
-        assert_eq!(taskbar_slot(tb, 3000, 2693, (584, 36), 8), None);
+        assert_eq!(taskbar_slot(tb, 3000, (1988, 2693), (584, 36), 8, false), None);
         assert!(Settings::parse(br#"{"taskbar":true}"#).taskbar);
         assert!(!Settings::default().taskbar);
+    }
+    #[test] fn taskbar_slot_left_end() {
+        let tb = (0, 1392, 5120, 1440);
+        // centred icons (Start at 1988): left end of the taskbar
+        assert_eq!(taskbar_slot(tb, 4882, (1988, 2693), (584, 36), 8, true), Some((8, 6)));
+        // left-aligned icons (Start at 0): no room on the left, falls back next to the tray
+        assert_eq!(taskbar_slot(tb, 4882, (0, 1200), (584, 36), 8, true), Some((4882 - 8 - 584, 6)));
+        assert!(Settings::parse(br#"{"taskbar_left":true}"#).taskbar_left);
+        assert!(!Settings::default().taskbar_left);
     }
 }
