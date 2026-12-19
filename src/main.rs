@@ -55,7 +55,7 @@ const ID_TB_LEFT: usize = 31;
 const ID_SETTINGS: usize = 32;
 const ID_VERSION: usize = 33;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const ID_SHOW: usize = 10; // 10..=16: claude, codex, agy, cpu, mem, gpu, net
+const ID_SHOW: usize = 10; // 10..=17: settings.show order (claude, codex, agy, cpu, mem, gpu, net, vram)
 const ID_LANG: usize = 20; // 20..=23: i18n::ALL
 const HOTKEY_LOCK: i32 = 1;
 const T_MINUTE: usize = 1;
@@ -212,16 +212,17 @@ fn set_locked(hwnd: HWND, locked: bool) {
 
 impl App {
     fn pc_on(&self) -> bool {
-        self.settings.show[3..7].contains(&true)
+        self.settings.show[3..8].contains(&true)
     }
 
     fn pc(&self) -> Option<Pc> {
-        let gpu = self.settings.show[5] && !matches!(self.gpu, Some(None));
+        let found = !matches!(self.gpu, Some(None));
+        let gpu = self.settings.show[5] && found;
         self.pc_on().then(|| Pc {
             cpu: self.settings.show[3].then_some(self.pc.cpu.flatten()),
             mem: self.settings.show[4].then_some(self.pc.mem).flatten(),
             gpu: gpu.then_some(self.pc.gpu.flatten()),
-            vram: self.pc.vram.filter(|_| gpu),
+            vram: self.pc.vram.filter(|_| self.settings.show[7] && found),
             net: self.settings.show[6].then_some(self.pc.net.flatten()),
         })
     }
@@ -396,9 +397,9 @@ impl App {
         let cur = sys::cpu_times();
         let cpu = self.cpu_prev.map(|p| sys::cpu_pct(p, cur));
         self.cpu_prev = Some(cur);
-        // GPU only while shown; the first sample just sets the baseline, like the CPU's
+        // GPU only while it or its VRAM is shown; the first sample just sets the baseline, like the CPU's
         let gpu = match &mut self.gpu {
-            _ if !self.settings.show[5] => None,
+            _ if !self.settings.show[5] && !self.settings.show[7] => None,
             Some(g) => Some(g.as_mut().and_then(|g| g.sample())),
             None => {
                 let g = sys::Gpu::find();
@@ -419,7 +420,7 @@ impl App {
                 None
             }
         };
-        let vram = self.gpu.as_ref().and_then(|g| g.as_ref()).filter(|_| self.settings.show[5]).and_then(|g| g.vram());
+        let vram = self.gpu.as_ref().and_then(|g| g.as_ref()).filter(|_| self.settings.show[7]).and_then(|g| g.vram());
         let next = Pc { cpu: Some(cpu), mem: Some(sys::memory()), gpu, vram, net };
         let key = |p: &Pc| (p.cpu.flatten().map(|c| c.round() as i32), p.mem.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.gpu.flatten().map(|c| c.round() as i32), p.vram.map(|(u, t)| ((u * 100 / t.max(1)) as i32, sys::fmt_mem(u, t))), p.net.flatten().map(|(d, u)| [sys::fmt_rate(d), sys::fmt_rate(u)]));
         let changed = key(&next) != key(&self.pc);
@@ -449,15 +450,17 @@ impl App {
     fn menu(&mut self, hwnd: HWND) {
         unsafe {
             let m = CreatePopupMenu().unwrap_or_default();
-            let names = ["Claude", "Codex", "Antigravity", "CPU", t(T::Memory), "GPU", t(T::Network)];
+            let names = ["Claude", "Codex", "Antigravity", "CPU", t(T::Memory), "GPU", t(T::Network), "VRAM"];
             let ps = self.shared.snapshot();
             let item = |f, id, k: T| { let _ = AppendMenuW(m, f, id, &HSTRING::from(t(k))); };
             item(MF_STRING | MF_GRAYED, 0, T::MenuShow);
-            for (i, n) in names.iter().enumerate() {
+            for i in [0, 1, 2, 3, 4, 5, 7, 6] { // VRAM right under GPU
+                let n = names[i];
                 let mut f = MF_STRING;
                 if self.settings.show[i] { f |= MF_CHECKED; }
-                if ps.get(i).is_some_and(|p| p.status == Status::NotInstalled) { f |= MF_GRAYED; }
-                let _ = AppendMenuW(m, f, ID_SHOW + i, &HSTRING::from(*n));
+                // not installed: still toggleable (so it stays hidden once installed), just labelled
+                let label = if ps.get(i).is_some_and(|p| p.status == Status::NotInstalled) { format!("{n} ({})", t(T::NotInstalled)) } else { n.to_string() };
+                let _ = AppendMenuW(m, f, ID_SHOW + i, &HSTRING::from(label));
             }
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
             let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
@@ -538,7 +541,7 @@ impl App {
                     self.settings.save();
                     let _ = self.gfx.relocale();
                 }
-                c if (ID_SHOW..ID_SHOW + 7).contains(&c) => {
+                c if (ID_SHOW..ID_SHOW + 8).contains(&c) => {
                     self.settings.show[c - ID_SHOW] ^= true;
                     self.settings.save();
                     self.shared.set_show(self.settings.show);

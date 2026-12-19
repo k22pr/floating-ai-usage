@@ -23,7 +23,7 @@ pub struct Settings {
     pub show_used: bool,        // % used instead of % remaining
     pub lowest_only: bool,      // line / taskbar: one gauge per agent, the one with less left
     pub interval_min: [u32; 3], // claude, codex, agy
-    pub show: [bool; 7],        // claude, codex, agy, cpu, mem, gpu, net
+    pub show: [bool; 8],        // claude, codex, agy, cpu, mem, gpu, net, vram (vram last: added after net)
     pub taskbar: bool,          // live inside the taskbar instead of floating
     pub taskbar_left: bool,     // taskbar: at its left end instead of next to the tray
     pub auto_update: bool,      // install new GitHub releases by itself
@@ -32,7 +32,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, lowest_only: false, interval_min: [15, 5, 5], show: [true, true, true, true, true, false, false], taskbar: false, taskbar_left: false, auto_update: true, lang: None }
+        Settings { view: View::List, locked: false, pos: None, capture_hidden: false, show_used: false, lowest_only: false, interval_min: [15, 5, 5], show: [true, true, true, true, true, false, false, false], taskbar: false, taskbar_left: false, auto_update: true, lang: None }
     }
 }
 
@@ -68,10 +68,11 @@ impl Settings {
         if !o.contains_key("taskbar_left") && s.interval_min[2] == 15 {
             s.interval_min[2] = 5;
         }
-        if let Some(Ok(v)) = o.get("show").map(Vec::<bool>::deserialize) {
-            if (5..=7).contains(&v.len()) {
-                s.show[..v.len()].copy_from_slice(&v); // older files lack the newer rows (GPU, network): those keep their default, off
-            }
+        // older files lack the newer rows (GPU, network, VRAM): those keep their default, off
+        if let Some(Ok(v)) = o.get("show").map(Vec::<bool>::deserialize)
+            && (5..=8).contains(&v.len())
+        {
+            s.show[..v.len()].copy_from_slice(&v);
         }
         take(&o, "show_used", &mut s.show_used);
         take(&o, "lowest_only", &mut s.lowest_only);
@@ -154,7 +155,7 @@ pub fn cooled_down(last: Option<Instant>, now: Instant) -> bool {
 }
 
 /// What the UI and tooltip show: installed agents the user has turned on, in claude/codex/agy order.
-pub fn visible<'a>(ps: &'a [ProviderUsage], show: &[bool; 7]) -> Vec<&'a ProviderUsage> {
+pub fn visible<'a>(ps: &'a [ProviderUsage], show: &[bool; 8]) -> Vec<&'a ProviderUsage> {
     ps.iter().enumerate().filter(|(i, p)| p.status != Status::NotInstalled && show.get(*i) == Some(&true)).map(|(_, p)| p).collect()
 }
 
@@ -184,13 +185,13 @@ const QUIT: u8 = 16;
 
 pub struct Shared {
     pub providers: Mutex<Vec<ProviderUsage>>,
-    show: Mutex<[bool; 7]>,
+    show: Mutex<[bool; 8]>,
     wake: Mutex<u8>,
     cv: Condvar,
 }
 
 impl Shared {
-    pub fn new(show: [bool; 7]) -> Arc<Shared> {
+    pub fn new(show: [bool; 8]) -> Arc<Shared> {
         let ps = IDS.iter().map(|id| ProviderUsage::new(id, Status::Ok)).collect();
         Arc::new(Shared { providers: Mutex::new(ps), show: Mutex::new(show), wake: Mutex::new(0), cv: Condvar::new() })
     }
@@ -204,7 +205,7 @@ impl Shared {
     pub fn resume(&self) { self.signal(RESUME) }
     pub fn rescan(&self) { self.signal(RESCAN) }
     pub fn quit(&self) { self.signal(QUIT) }
-    pub fn set_show(&self, show: [bool; 7]) {
+    pub fn set_show(&self, show: [bool; 8]) {
         if let Ok(mut g) = self.show.lock() { *g = show; }
         self.signal(SHOW)
     }
@@ -228,7 +229,7 @@ pub fn start(shared: Arc<Shared>, settings: Settings, notify: impl Fn() + Send +
         let mut retry = [false; 3];
         // plan name ("Ultra") from the profile: once a day, an hour after a failure
         let (mut plan, mut plan_next): (Option<String>, Option<Instant>) = (None, None); // a fetch right after resume often beats the network; try once more next tick
-        let mut shown = shared.show.lock().map(|g| *g).unwrap_or([true; 7]);
+        let mut shown = shared.show.lock().map(|g| *g).unwrap_or([true; 8]);
         let mut last_rescan: Option<Instant> = None;
         let mut reason = 0u8;
         loop {
@@ -236,7 +237,7 @@ pub fn start(shared: Arc<Shared>, settings: Settings, notify: impl Fn() + Send +
             if reason & RESCAN != 0 && last_rescan.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(5)) {
                 reason &= !RESCAN; // rate-limit WM_SETTINGCHANGE storms
             }
-            let show = shared.show.lock().map(|g| *g).unwrap_or([true; 7]);
+            let show = shared.show.lock().map(|g| *g).unwrap_or([true; 8]);
             let mut forced = [false; 3];
             // drop vanished exes (3 stats), then look again for missing ones
             drop_vanished(&mut paths);
@@ -350,7 +351,7 @@ mod tests {
     #[test] fn visible_hides_not_installed() {
         let p = |id, status| ProviderUsage { id, plan: None, windows: vec![], status, fetched_at: None };
         let ps = [p("claude", Status::Ok), p("codex", Status::NotInstalled), p("agy", Status::TokenExpired)];
-        assert_eq!(visible(&ps, &[true; 7]).iter().map(|p| p.id).collect::<Vec<_>>(), ["claude", "agy"]);
+        assert_eq!(visible(&ps, &[true; 8]).iter().map(|p| p.id).collect::<Vec<_>>(), ["claude", "agy"]);
     }
     #[test] fn reenable_respects_30s() {
         let now = Instant::now();
@@ -361,7 +362,7 @@ mod tests {
     #[test] fn visible_respects_show() {
         let p = |id| ProviderUsage { id, plan: None, windows: vec![], status: Status::Ok, fetched_at: None };
         let ps = [p("claude"), p("codex"), p("agy")];
-        assert_eq!(visible(&ps, &[true, false, true, true, true, true, true]).iter().map(|p| p.id).collect::<Vec<_>>(), ["claude", "agy"]);
+        assert_eq!(visible(&ps, &[true, false, true, true, true, true, true, true]).iter().map(|p| p.id).collect::<Vec<_>>(), ["claude", "agy"]);
     }
     #[test] fn old_settings_file_uses_default_show() { let s = Settings::parse(br#"{"view":"line"}"#); assert_eq!(s.show, Settings::default().show); }
     #[test] fn top_right_inset() {
@@ -385,7 +386,7 @@ mod tests {
         assert_eq!(Settings::parse(b"not json").view, View::List);
     }
     #[test] fn signals_accumulate() {
-        let s = Shared::new([true; 7]);
+        let s = Shared::new([true; 8]);
         s.refresh();
         s.rescan(); // a later signal must not erase the pending refresh
         let w = *s.wake.lock().unwrap();
@@ -402,13 +403,16 @@ mod tests {
         assert!(Settings::parse(br#"{"show_used":true}"#).show_used);
     }
     #[test] fn show_gains_gpu() {
-        assert_eq!(Settings::default().show, [true, true, true, true, true, false, false]); // PC: only CPU and memory
+        assert_eq!(Settings::default().show, [true, true, true, true, true, false, false, false]); // PC: only CPU and memory
         // a v0.5.6 file has 5 entries: keep them, GPU off
-        assert_eq!(Settings::parse(br#"{"show":[true,false,true,false,true]}"#).show, [true, false, true, false, true, false, false]); // newer rows stay off
+        assert_eq!(Settings::parse(br#"{"show":[true,false,true,false,true]}"#).show, [true, false, true, false, true, false, false, false]); // newer rows stay off
         assert!(!Settings::parse(br#"{"show":[true,true,true,true,true,false]}"#).show[5]);
         // a v0.5.7 file has 6 entries: keep them, network off
         assert!(Settings::parse(br#"{"show":[true,true,true,true,true,true]}"#).show[5]); // GPU turned on in v0.5.7 stays on
         assert!(!Settings::parse(br#"{"show":[true,true,true,true,true,true,false]}"#).show[6]);
+        // a v0.5.8 file has 7 entries: VRAM (now its own item) starts off
+        assert!(!Settings::parse(br#"{"show":[true,true,true,true,true,true,true]}"#).show[7]);
+        assert!(Settings::parse(br#"{"show":[true,true,true,true,true,true,true,true]}"#).show[7]);
     }
     #[test] fn lowest_only_saved() {
         assert!(!Settings::default().lowest_only); // both gauges by default
