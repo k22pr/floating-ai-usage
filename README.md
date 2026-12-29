@@ -52,6 +52,7 @@ cargo build --release
 |---|---|
 | Move | Drag the widget |
 | List ↔ one-line view | Button at the bottom right (on hover), or the menu |
+| Open an agent's desktop app | Click its icon or gauges (Claude, Codex, Antigravity) |
 | Menu | Right-click the widget or the tray icon |
 | Show / hide | Left-click the tray icon |
 | Click-through lock | `Ctrl+Alt+U` or the menu |

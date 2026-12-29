@@ -12,7 +12,7 @@ mod sys;
 mod ui;
 mod update;
 
-use i18n::{Lang, T, t};
+use i18n::{Lang, T, t, tf};
 use model::{ProviderUsage, Status};
 use state::{Settings, Shared, View};
 use std::cell::RefCell;
@@ -24,6 +24,7 @@ use ui::{Anim, Built, Gfx, Hit, Kind, Pc, Surface};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -622,6 +623,12 @@ impl App {
         match self.built.as_ref().map_or(Hit::None, |b| b.hit(x, y)) {
             Hit::Refresh => self.shared.refresh(),
             Hit::Toggle if self.bar.is_none() => self.toggle_view(),
+            Hit::Seg(i) | Hit::Agent(i) => {
+                if let Some(p) = self.vis.get(i) {
+                    open_app(self.main, p.id);
+                }
+                self.hide_detail();
+            }
             _ => {}
         }
     }
@@ -670,6 +677,30 @@ fn open_settings(s: &Settings) {
             ShellExecuteW(None, w!("open"), w!("notepad.exe"), &quoted, None, SW_SHOWNORMAL);
         }
     }
+}
+
+/// Opens an agent's desktop app like its Start menu entry does (a running one comes to the front); a tray
+/// message if it isn't installed. By app ID, not URL scheme: an unknown scheme pops up a Windows dialog.
+fn open_app(hwnd: HWND, id: &'static str) {
+    let apps: &[&str] = match id {
+        "claude" => &["Claude_pzs8sxrjxfjjc!Claude", "com.squirrel.AnthropicClaude.claude"], // Store package, older installer
+        "codex" => &["OpenAI.Codex_2p2nqsd0c76g0!App"],
+        _ => &["electron.app.Antigravity"],
+    };
+    let hwnd = hwnd.0 as isize;
+    // off the UI thread: in the taskbar we share Explorer's input queue, and the shell call may wait on Explorer
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let opened = apps.iter().any(|a| {
+            let file = HSTRING::from(format!("shell:AppsFolder\\{a}"));
+            let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpFile: PCWSTR(file.as_ptr()), nShow: SW_SHOWNORMAL.0, ..Default::default() };
+            ShellExecuteExW(&mut i).is_ok()
+        });
+        if !opened {
+            notify(HWND(hwnd as _), &tf(T::AppMissing, fmt::name(id, false)));
+        }
+        CoUninitialize();
+    });
 }
 
 /// Light taskbar: the bar gets a dark backing so its light text stays readable.

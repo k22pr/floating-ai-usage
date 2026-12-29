@@ -37,7 +37,7 @@ const ICON_LINE: &str = "\u{E72A}"; // list → one line
 const ICON_LIST: &str = "\u{E8FD}"; // one line → list
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { None, Refresh, Toggle, Seg(usize) }
+pub enum Hit { None, Refresh, Toggle, Seg(usize), Agent(usize) } // Seg: one-line view (hover shows details), Agent: list section
 
 /// PC usage shown in the PC section; `None` fields are turned off.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -315,7 +315,9 @@ impl Gfx {
                 Self::divider_h(b, y + 8.0);
                 y += 17.0;
             }
+            let top = y;
             y = self.section(b, anim, p, now, y)?;
+            b.hits.push((rect(0.0, top, W, y - top), Hit::Agent(i)));
         }
         if let Some(pc) = pc {
             if !ps.is_empty() || note.is_some() {
