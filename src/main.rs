@@ -780,6 +780,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 LRESULT(0)
             }
+            // hand over anything clickable (agents, buttons), else the class arrow
+            WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT => {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let s = scale(hwnd);
+                let hand = with_app(|a| hwnd == a.content() && a.built.as_ref().is_some_and(|b| b.hit(pt.x as f32 / s, pt.y as f32 / s) != Hit::None)).unwrap_or(false);
+                if !hand {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+                SetCursor(LoadCursorW(None, IDC_HAND).ok());
+                LRESULT(1)
+            }
             WM_LBUTTONDOWN => {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
